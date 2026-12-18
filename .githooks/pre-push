@@ -1,0 +1,4 @@
+#!/bin/sh
+# Blocks a push when any test fails. Enable once per clone with: npm run hooks
+echo "Running tests before push …"
+npm run -s check && npm test || { echo "Tests failed — push aborted. Fix the failures (or update the tests on purpose) and try again."; exit 1; }

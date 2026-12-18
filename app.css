@@ -288,3 +288,6 @@ button,a,summary,label{touch-action:manipulation;-webkit-tap-highlight-color:tra
 .more[open]{flex-basis:100%}
 .navp h2{font-size:28px;background:none;padding:0;margin:0}
 .seg{margin-right:6px}
+/* Platz für die untere Navigation (muss nach main{} stehen) */
+@media(max-width:759px){main{padding-bottom:calc(110px + env(safe-area-inset-bottom))}}
+@media(max-width:759px){main.wrap{padding-bottom:calc(110px + env(safe-area-inset-bottom))}}

@@ -42,3 +42,17 @@ Der Server liefert nur den Programmcode aus – deine Einträge sieht er nie.
 - Zusammenfassung und Dialog brauchen WebGPU: aktuelles Chrome auf Android (neueres Handy) oder Safari ab iOS 26.
 - Modelle: Leicht (ca. 0,5 GB), Standard (ca. 1,1 GB), Gründlich (ca. 2,3 GB, nur Top-Handys).
   Kleine lokale Modelle sind deutlich einfacher als große Cloud-KIs – für Zusammenfassen und Nachfragen reicht es.
+
+## Entwicklung & Tests
+Jede Änderung wird automatisch getestet (Regeln und Definition of Done: `CLAUDE.md`).
+
+```bash
+npm install
+npm run hooks      # einmalig: Push nur, wenn alle Tests grün sind
+npm test           # Unit-Tests (Logik) + End-to-End-Tests (Android und Desktop)
+```
+
+Die End-to-End-Tests nutzen ein simuliertes Mikrofon und eine simulierte KI (nur auf localhost aktiv) und decken ab:
+Anmeldung und Konto, Sprechen → Stichpunkte → Aufgaben, Kalenderfrage, Rückfragen-Dialog, Tagebuch,
+Ziele, Routinen, Challenges, Einstellungen, Verschlüsselung, Netzwerk-Abschottung, Stabilität und Darstellung.
+Auf GitHub laufen dieselben Tests bei jedem Push (Reiter „Actions“).

@@ -2,24 +2,9 @@
 // Alle Einträge liegen AES-256-verschlüsselt in IndexedDB auf diesem Gerät.
 // Der Schlüssel entsteht aus deinem Passwort und existiert nur im Arbeitsspeicher, solange die App entsperrt ist.
 import * as AI from './ai.js';
+import { esc, pad, ymd, pd, addD, today, monday, isoW, mKey, dim, uid, MON, DOW, fD, hm, mmss, curPeriod, shiftP, pLabel, pShort, pEnd, SNAME, SNEXT, icsEsc, ics, fileSafe, WD, MN, NUMW, parseWhen, whenLabel, BYDAY } from './lib.js';
 
 const $ = (s, r = document) => r.querySelector(s);
-const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-const pad = n => String(n).padStart(2, '0');
-const ymd = d => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
-const pd = s => { const [y, m, d] = s.split('-').map(Number); return new Date(y, m - 1, d || 1); };
-const addD = (d, n) => { const x = new Date(d); x.setDate(x.getDate() + n); return x; };
-const today = () => { const d = new Date(); d.setHours(0, 0, 0, 0); return d; };
-const monday = d => addD(d, -((d.getDay() + 6) % 7));
-const isoW = d => { const t = new Date(d.getFullYear(), d.getMonth(), d.getDate() + 3 - ((d.getDay() + 6) % 7)); const j = new Date(t.getFullYear(), 0, 4); return 1 + Math.round(((t - j) / 864e5 - 3 + ((j.getDay() + 6) % 7)) / 7); };
-const mKey = d => `${d.getFullYear()}-${pad(d.getMonth() + 1)}`;
-const dim = (y, m) => new Date(y, m + 1, 0).getDate();
-const uid = () => crypto.getRandomValues(new Uint32Array(2)).join('').slice(0, 12) + Date.now().toString(36).slice(-3);
-const MON = ['Januar', 'Februar', 'März', 'April', 'Mai', 'Juni', 'Juli', 'August', 'September', 'Oktober', 'November', 'Dezember'];
-const DOW = ['Mo', 'Di', 'Mi', 'Do', 'Fr', 'Sa', 'So'];
-const fD = (d, o) => d.toLocaleDateString('de-DE', o);
-const hm = ts => { const d = new Date(ts); return `${pad(d.getHours())}:${pad(d.getMinutes())}`; };
-const mmss = s => `${Math.floor(s / 60)}:${pad(Math.round(s % 60))}`;
 const enc = new TextEncoder(), dec = new TextDecoder();
 
 const ICON = {
@@ -134,17 +119,22 @@ function norm(s) {
   if (!old.v2) { s.set.v2 = true; s.set.ai = true; s.set.autoStt = true; s.set.autoSum = true; s.set.model = old.model === 'big' ? 'std' : defaultModel(); }
   return s;
 }
-let saveT = 0, saving = Promise.resolve();
+// Speichert sofort nach jeder Änderung; schnelle Folgeänderungen werden zusammengefasst.
+let saveT = 0, saving = Promise.resolve(), savePending = false, saveRun = null;
 function save() {
-  clearTimeout(saveT);
-  setStatus('Speichert …');
-  saveT = setTimeout(() => {
-    if (!KEY || !S) return;
-    const snap = JSON.stringify(S);
-    saving = saving.then(async () => { await idb.set('kv', 'state', await seal(enc.encode(snap))); setStatus('Verschlüsselt gespeichert'); })
-      .catch(e => setStatus('Speichern fehlgeschlagen: ' + e.message));
-  }, 250);
+  savePending = true;
+  if (!saveRun) saveRun = (async () => {
+    while (savePending && KEY && S) {
+      savePending = false;
+      const snap = JSON.stringify(S), key = KEY;
+      try { await idb.set('kv', 'state', await seal(enc.encode(snap), key)); } catch (e) { toast('Speichern fehlgeschlagen: ' + e.message); }
+    }
+    saveRun = null;
+  })();
+  saving = saveRun;
 }
+function flushSave() { if (savePending || saveRun) { save(); return saveRun || Promise.resolve(); } return Promise.resolve(); }
+addEventListener('pagehide', () => flushSave());
 const undo = [];
 function mut(fn, noRender) { undo.push(JSON.stringify(S)); if (undo.length > 30) undo.shift(); fn(); save(); if (!noRender) render(); }
 function setStatus(t) { const e = $('#st'); if (e) e.textContent = t; }
@@ -152,23 +142,6 @@ let toastT = 0;
 function toast(t) { let e = $('.toast'); if (!e) { e = document.createElement('div'); e.className = 'toast'; e.setAttribute('role', 'status'); document.body.append(e); } e.textContent = t; clearTimeout(toastT); toastT = setTimeout(() => e.remove(), 3500); }
 
 // ---------------- Perioden ----------------
-const curPeriod = (s, off) => {
-  const t = today();
-  if (s === 'w') return ymd(addD(monday(t), off * 7));
-  if (s === 'm') return mKey(new Date(t.getFullYear(), t.getMonth() + off, 1));
-  return String(t.getFullYear() + off);
-};
-const shiftP = (s, p, n) => s === 'w' ? ymd(addD(pd(p), 7 * n)) : s === 'm' ? mKey(new Date(+p.slice(0, 4), +p.slice(5, 7) - 1 + n, 1)) : String(+p + n);
-const pLabel = (s, p) => {
-  if (s === 'w') { const a = pd(p), b = addD(a, 6); return `KW ${isoW(a)} · ${a.getDate()}.${a.getMonth() !== b.getMonth() ? ' ' + MON[a.getMonth()].slice(0, 3) + '.' : ''}–${b.getDate()}. ${MON[b.getMonth()]}`; }
-  if (s === 'm') return `${MON[+p.slice(5, 7) - 1]} ${p.slice(0, 4)}`;
-  return p;
-};
-const pShort = (s, p) => s === 'w' ? `KW ${isoW(pd(p))}` : s === 'm' ? MON[+p.slice(5, 7) - 1] : p;
-const pEnd = (s, p) => s === 'w' ? addD(pd(p), 6) : s === 'm' ? new Date(+p.slice(0, 4), +p.slice(5, 7), 0) : new Date(+p, 11, 31);
-const SNAME = { w: 'Wochenziele', m: 'Monatsziele', y: 'Jahresziele' };
-const SNEXT = { w: 'nächste Woche', m: 'nächsten Monat', y: 'nächstes Jahr' };
-
 // ---------------- Routinen-Helfer ----------------
 const isChk = (rid, d) => !!S.checks[rid]?.[d];
 const weekCount = (rid, monKey) => { let n = 0; for (let i = 0; i < 7; i++) if (isChk(rid, ymd(addD(pd(monKey), i)))) n++; return n; };
@@ -180,65 +153,15 @@ function streak(rid) {
 const TGT = n => n === 7 ? 'täglich' : `${n}× pro Woche`;
 
 // ---------------- Kalender (.ics) ----------------
-function icsEsc(s) { return String(s).replace(/\\/g, '\\\\').replace(/;/g, '\\;').replace(/,/g, '\\,').replace(/\r?\n/g, '\\n'); }
-function ics({ title, desc = '', start, mins = 30, rrule = '', alarm = 0 }) {
-  const f = d => `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}T${pad(d.getHours())}${pad(d.getMinutes())}00`;
-  const now = new Date().toISOString().replace(/[-:]/g, '').replace(/\.\d+/, '');
-  const L = ['BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//Bullet Journal//DE', 'CALSCALE:GREGORIAN', 'METHOD:PUBLISH', 'BEGIN:VEVENT',
-    `UID:${uid()}@bullet-journal.local`, `DTSTAMP:${now}`, `DTSTART:${f(start)}`, `DTEND:${f(new Date(start.getTime() + mins * 6e4))}`,
-    `SUMMARY:${icsEsc(title)}`];
-  if (desc) L.push(`DESCRIPTION:${icsEsc(desc)}`);
-  if (rrule) L.push(`RRULE:${rrule}`);
-  L.push('BEGIN:VALARM', 'ACTION:DISPLAY', `DESCRIPTION:${icsEsc(title)}`, `TRIGGER:-PT${alarm}M`, 'END:VALARM', 'END:VEVENT', 'END:VCALENDAR');
-  return L.join('\r\n') + '\r\n';
-}
 function download(name, data, type) {
   const url = URL.createObjectURL(new Blob([data], { type }));
   const a = document.createElement('a'); a.href = url; a.download = name; document.body.append(a); a.click(); a.remove();
   setTimeout(() => URL.revokeObjectURL(url), 4000);
 }
-const fileSafe = s => String(s).replace(/[^\p{L}\p{N} ._-]+/gu, '').trim().slice(0, 40) || 'Termin';
-// ---- Datum/Uhrzeit aus gesprochenem Text (Deutsch) ----
-const WD = { sonntag: 0, montag: 1, dienstag: 2, mittwoch: 3, donnerstag: 4, freitag: 5, samstag: 6, sonnabend: 6 };
-const MN = { januar: 0, jan: 0, februar: 1, feb: 1, märz: 2, maerz: 2, april: 3, apr: 3, mai: 4, juni: 5, jun: 5, juli: 6, jul: 6, august: 7, aug: 7, september: 8, sept: 8, sep: 8, oktober: 9, okt: 9, november: 10, nov: 10, dezember: 11, dez: 11 };
-const NUMW = { eins: 1, ein: 1, zwei: 2, drei: 3, vier: 4, fünf: 5, sechs: 6, sieben: 7, acht: 8, neun: 9, zehn: 10, elf: 11, zwölf: 12 };
-function parseWhen(txt, base) {
-  const t = ' ' + String(txt).toLowerCase().replace(/\s+/g, ' ') + ' ';
-  const b = new Date(base || Date.now()); b.setHours(0, 0, 0, 0);
-  let day = null, time = null, m;
-  // Datum: 23.12.(2026)  |  23. Dezember (2026)
-  if ((m = t.match(/[^\d](\d{1,2})\.\s?(\d{1,2})\.(\d{2,4})?(?!\d)/)) && +m[2] >= 1 && +m[2] <= 12) {
-    let y = m[3] ? +m[3] : b.getFullYear(); if (y < 100) y += 2000;
-    day = new Date(y, +m[2] - 1, +m[1]); if (!m[3] && day < b) day.setFullYear(y + 1);
-  } else if ((m = t.match(new RegExp('[^\\d](\\d{1,2})\\.?\\s+(' + Object.keys(MN).join('|') + ')\\b\\.?(\\s+(\\d{4}))?')))) {
-    const y = m[4] ? +m[4] : b.getFullYear(); day = new Date(y, MN[m[2]], +m[1]); if (!m[4] && day < b) day.setFullYear(y + 1);
-  } else if ((m = t.match(/(nächsten|nächste|nächster|kommenden|kommende|kommender|diesen|diese|dieser|am|ab)?\s?(montag|dienstag|mittwoch|donnerstag|freitag|samstag|sonnabend|sonntag)/))) {
-    const wd = WD[m[2]];
-    if (/^(nächst|kommend)/.test(m[1] || '')) day = addD(addD(monday(b), 7), (wd + 6) % 7);
-    else day = addD(b, (wd - b.getDay() + 7) % 7);
-  } else if (/ übermorgen /.test(t)) day = addD(b, 2);
-  else if (/ heute (früh|morgen|abend|mittag|nachmittag)/.test(t) || / heute /.test(t)) day = b;
-  else if (/ morgen /.test(t)) day = addD(b, 1);
-  // Uhrzeit: 15:30 | 15.30 Uhr | 15 Uhr | um 15 | halb drei
-  if ((m = t.match(/(\d{1,2}):(\d{2})/))) time = [+m[1], +m[2]];
-  else if ((m = t.match(/(\d{1,2})(?:\.(\d{2}))?\s?uhr/))) time = [+m[1], +(m[2] || 0)];
-  else if ((m = t.match(/ um (\d{1,2})(?![\d.])/))) time = [+m[1], 0];
-  else if ((m = t.match(/ halb (\w+)/)) && (NUMW[m[1]] || +m[1])) time = [(NUMW[m[1]] || +m[1]) - 1, 30];
-  else if ((m = t.match(/ um (eins|zwei|drei|vier|fünf|sechs|sieben|acht|neun|zehn|elf|zwölf)\b/))) time = [NUMW[m[1]], 0];
-  if (time) {
-    if (time[0] > 23 || time[1] > 59) time = null;
-    else if (time[0] < 8 && / (nachmittag|abend|abends|nachmittags)/.test(t)) time[0] += 12;
-  }
-  if (!day && !time) return null;
-  const d = new Date(day || b); if (time) d.setHours(time[0], time[1]); else d.setHours(9, 0);
-  return { d, hasTime: !!time };
-}
-const whenLabel = w => fD(w.d, { weekday: 'short', day: 'numeric', month: 'numeric' }) + (w.hasTime ? ', ' + pad(w.d.getHours()) + ':' + pad(w.d.getMinutes()) + ' Uhr' : '');
 function mkTodo(text, ts, src) {
   const w = parseWhen(text, new Date(ts || Date.now()));
   return { id: uid(), text, done: false, at: w ? w.d.getTime() : null, hasTime: !!w?.hasTime, cal: null, src: src || null, ts: Date.now() };
 }
-const BYDAY = { 1: 'MO', 2: 'MO,TH', 3: 'MO,WE,FR', 4: 'MO,TU,TH,SA', 5: 'MO,TU,WE,TH,FR', 6: 'MO,TU,WE,TH,FR,SA' };
 
 // ---------------- Audio ----------------
 async function storeAudio(id, blob) { const b = await seal(await blob.arrayBuffer()); b.mime = blob.type; await idb.set('audio', id, b); }
@@ -312,7 +235,7 @@ async function finishRec(r) {
     catch (e) { toast('Spracherkennung: ' + e.message); }
     delete ui.busy[id];
     const e = S.entries.find(x => x.id === id), box = $('#talkin'), prev = box?.value.trim() || '';
-    if (e && t) { mut(() => e.chat.push({ role: 'user', content: (prev ? prev + ' ' : '') + t })); talkStep(id); }
+    if (e && t) { mut(() => entryById(id)?.chat.push({ role: 'user', content: (prev ? prev + ' ' : '') + t })); talkStep(id); }
     else renderSoft();
   }
 }
@@ -355,6 +278,9 @@ try {
   const now = Date.now(), boots = JSON.parse(localStorage.getItem('bujo.boots') || '[]').filter(t => now - t < 120000);
   boots.push(now); localStorage.setItem('bujo.boots', JSON.stringify(boots)); safeMode = boots.length > 3;
 } catch {}
+// Eintrag immer frisch aus dem aktuellen Zustand holen: „Rückgängig“ ersetzt S durch eine Kopie,
+// laufende KI-Schritte dürfen danach nicht in veraltete Objekte schreiben.
+const entryById = id => S?.entries.find(x => x.id === id);
 async function runSTT(id, blob, opts = {}) {
   const e = S.entries.find(x => x.id === id); if (!e) return;
   ui.busy[id] = 'Wandle Sprache in Text um …'; renderSoft();
@@ -364,7 +290,7 @@ async function runSTT(id, blob, opts = {}) {
     await AI.loadSTT(S.set.stt);
     const t = await AI.transcribe(pcm);
     delete ui.busy[id];
-    mut(() => { e.text = t || e.text; });
+    mut(() => { const c = entryById(id); if (c) c.text = t || c.text; });
     const gpuOk = (await AI.gpuInfo()).ok;
     if (t && S.set.autoSum && gpuOk) await runSum(id);
     if (t && opts.dialog && !gpuOk) toast('Rückfragen brauchen WebGPU, das dein Browser nicht hat.');
@@ -394,6 +320,7 @@ NÄCHSTE SCHRITTE:
     const pts = lines(sec('KERNPUNKTE')), th = sec('THEMEN').split('\n')[0];
     delete ui.busy[id]; delete ui.live[id];
     mut(() => {
+      const e = entryById(id); if (!e) return;
       e.points = pts.length ? pts.slice(0, 6) : lines(out).slice(0, 6);
       e.sum = e.points.join(' ');
       e.topics = th.split(/[,;]/).map(x => x.trim().replace(/^[-•*]\s*/, '')).filter(Boolean).slice(0, 4);
@@ -420,7 +347,7 @@ async function talkStep(id) {
     if (msgs[2]?.role === 'assistant' && e.chat.length > 12) msgs.splice(2, 1);
     const out = await AI.complete(msgs, { max: 320, onText: t => { ui.stream = t; const s = $('#stream'); if (s) s.textContent = t || '…'; } });
     delete ui.busy[id]; ui.stream = '';
-    mut(() => e.chat.push({ role: 'assistant', content: out || '(keine Antwort)' }));
+    mut(() => entryById(id)?.chat.push({ role: 'assistant', content: out || '(keine Antwort)' }));
   } catch (err) { delete ui.busy[id]; renderSoft(); if (err.message !== 'KI nicht eingerichtet') toast('KI: ' + err.message); }
 }
 async function runInsight(id) {
@@ -437,7 +364,7 @@ Eintrag: ${(e.text || '').slice(0, 2000)}
 Gespräch:
 ${conv.slice(-5000)}` }], { max: 350, temp: 0.3 });
     delete ui.busy[id];
-    mut(() => { e.insight = out; });
+    mut(() => { const c = entryById(id); if (c) c.insight = out; });
   } catch (err) { delete ui.busy[id]; renderSoft(); if (err.message !== 'KI nicht eingerichtet') toast('KI: ' + err.message); }
 }
 
@@ -459,11 +386,13 @@ let lastFocus = null;
 const keep = new Map();
 document.addEventListener('input', e => { const t = e.target; if (t.id && /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName) && t.type !== 'checkbox' && t.type !== 'radio' && t.type !== 'file') keep.set(t.id, t.value); }, true);
 function render() {
-  if (!KEY) return renderLock();
+  if (!KEY) { if (!$('.lockcard')) renderLock(); return; } // Anmeldemaske nie grundlos neu aufbauen
   if (!S.set.onboarded && ui.tab !== 'set') ui.tab = 'setup';
   const f = document.activeElement?.id; let sel = null; try { sel = f && document.activeElement.selectionStart; } catch {}
   const y = window.scrollY;
+  const opened = [...document.querySelectorAll('details[id]')].filter(d => d.open).map(d => d.id);
   app.innerHTML = shell();
+  for (const id of opened) { const d = document.getElementById(id); if (d) d.open = true; }
   for (const [id, val] of keep) { const el = document.getElementById(id); if (el && el.value !== val) el.value = val; }
   if (f) { const el = document.getElementById(f); if (el) { el.focus({ preventScroll: true }); try { if (sel != null) el.setSelectionRange(sel, sel); } catch {} } }
   window.scrollTo(0, y);
@@ -495,7 +424,7 @@ function vHeute() {
     ${canRec ? `<button class="mic ${recOn ? 'on' : ''}" data-a="rec" aria-label="${recOn ? 'Aufnahme beenden' : 'Sprachnotiz aufnehmen'}">${recOn ? ICON.stop : ICON.mic}</button>
     <p class="rect" id="rect">${recOn ? 'Aufnahme läuft …' : starting ? 'Mikrofon startet …' : 'Tippen und erzählen'}</p>
     <p class="hint">${recOn ? 'Tippen: fertig · Doppeltippen: fertig + Rückfragen' : ''}</p>` : '<p class="hint">Sprachaufnahme geht in diesem Browser nicht. Nutze die Diktiertaste deiner Tastatur.</p>'}
-    <details class="wr" ${S.draft || !canRec ? 'open' : ''}><summary>oder schreiben</summary>
+    <details class="wr" id="d-wr" ${S.draft || !canRec ? 'open' : ''}><summary>oder schreiben</summary>
       <form data-f="entry" class="write"><textarea id="draft" aria-label="Eintrag schreiben" placeholder="Was beschäftigt dich?">${esc(S.draft)}</textarea>
       <div class="row"><button class="btn">Eintragen</button></div></form></details>
   </section>
@@ -506,7 +435,7 @@ function vHeute() {
   <section class="page"><h2>Aufgaben</h2>
     <ul class="todo">${open.map(todoRow).join('') || '<li class="empty">Noch nichts zu tun. Erzähl einfach, was ansteht.</li>'}</ul>
     <form data-f="todo" class="addf line"><input type="text" id="todo-n" placeholder="Aufgabe hinzufügen" autocomplete="off" aria-label="Aufgabe hinzufügen"><button class="ghost" aria-label="Hinzufügen">+</button></form>
-    ${done.length ? `<details class="donebox"><summary>Erledigt (${done.length})</summary><ul class="todo">${done.map(todoRow).join('')}</ul></details>` : ''}
+    ${done.length ? `<details class="donebox" id="d-done"><summary>Erledigt (${done.length})</summary><ul class="todo">${done.map(todoRow).join('')}</ul></details>` : ''}
   </section>`;
 }
 const when = t => t.at ? { d: new Date(t.at), hasTime: !!t.hasTime } : null;
@@ -539,8 +468,8 @@ function entryMini(e) {
     ${e.next?.length ? `<p class="lbl">Vorschläge</p><ul class="next">${e.next.map((t, i) => `<li><span>→ ${esc(t)}</span><button class="ghost" data-a="n2t" data-id="${e.id}" data-i="${i}">+ Aufgabe</button></li>`).join('')}</ul>` : ''}
     ${!S.set.ai && !busy && !e.sum ? '<p class="hint">Automatische Zusammenfassung: in den Einstellungen die lokale KI einschalten.</p>' : ''}
     <div class="acts">${e.text ? `<button class="ghost" data-a="talk" data-id="${e.id}" ${busy ? 'disabled' : ''}>${ui.talk === e.id ? 'Dialog schließen' : 'Weiter darüber sprechen'}</button>` : ''}
-    ${e.text && e.sum ? `<details><summary>Volltext</summary><p class="txt">${esc(e.text)}</p></details>` : ''}
-    <details class="more"><summary aria-label="Mehr Aktionen">mehr</summary><div class="row">
+    ${e.text && e.sum ? `<details id="ft-${e.id}"><summary>Volltext</summary><p class="txt">${esc(e.text)}</p></details>` : ''}
+    <details class="more" id="more-${e.id}"><summary aria-label="Mehr Aktionen">mehr</summary><div class="row">
       ${e.audio && !e.text ? `<button class="ghost" data-a="stt" data-id="${e.id}" ${busy ? 'disabled' : ''}>In Text umwandeln</button>` : ''}
       ${e.text ? `<button class="ghost" data-a="sum" data-id="${e.id}" ${busy ? 'disabled' : ''}>${e.sum ? 'Neu zusammenfassen' : 'Zusammenfassen'}</button>` : ''}
       ${e.chat?.length > 1 ? `<button class="ghost" data-a="ins" data-id="${e.id}" ${busy ? 'disabled' : ''}>Erkenntnisse festhalten</button>` : ''}
@@ -789,11 +718,14 @@ function vSet() {
 let lockMode = 'unlock', lockErr = '', lockBusy = false, importBox = null;
 function renderLock() {
   const t = lockMode;
+  // Eingaben (auch Passwort, nur im Arbeitsspeicher) bleiben beim Neuzeichnen erhalten
+  const typed = {}; for (const el of app.querySelectorAll('.lockcard input[id]')) if (el.type !== 'file' && el.type !== 'checkbox') typed[el.id] = el.value;
+  const focus = document.activeElement?.id;
   app.innerHTML = `<div class="lock"><div class="lockcard">
   <h1>Bullet Journal</h1>
   ${t === 'create' ? `<p>Dein privates Tagebuch. Leg einen Benutzer an — mit dem Passwort wird alles auf diesem Gerät verschlüsselt.</p>
     <form data-f="create" method="post" action="#" autocomplete="on"><div><label for="un">Benutzername</label><input type="text" id="un" name="username" autocomplete="username" autocapitalize="none" spellcheck="false" required value="${esc(lockUser)}"></div>
-    <div><label for="p1">Passwort (mind. 8 Zeichen)</label><input type="password" id="p1" name="password" autocomplete="new-password" required minlength="8"></div>
+    <div><label for="p1">Passwort (mind. 8 Zeichen)</label><input type="password" id="p1" name="password" autocomplete="new-password" required></div>
     <div><label for="p2">Passwort wiederholen</label><input type="password" id="p2" name="password2" autocomplete="new-password" required></div>
     ${rememberBox()}
     <p class="small muted">Es gibt keine Wiederherstellung. Lass das Passwort von deinem Handy speichern, wenn es fragt.</p>
@@ -812,7 +744,9 @@ function renderLock() {
   ${lockErr ? `<div class="note err" role="alert">${esc(lockErr)}</div>` : ''}
   <p class="small muted" style="margin-top:16px">${t !== 'import' ? '<label class="ghost" style="display:inline-flex;align-items:center;font-weight:600;cursor:pointer">Backup einspielen<input type="file" id="impfile" accept=".json,application/json" class="sr"></label>' : ''}</p>
   </div></div>`;
-  setTimeout(() => { const u = $('#un'); (u && !u.value ? u : $('#pu,#p1,#pi'))?.focus(); }, 30);
+  for (const id in typed) { const el = document.getElementById(id); if (el && typed[id]) el.value = typed[id]; }
+  if (focus && document.getElementById(focus)) document.getElementById(focus).focus();
+  else setTimeout(() => { const u = $('#un'); (u && !u.value ? u : $('#pu,#p1,#pi'))?.focus(); }, 30);
 }
 let lockUser = '', remember = true, pendingPw = '';
 const rememberBox = () => `<label class="opt" style="margin:0"><input type="checkbox" id="remember" ${remember ? 'checked' : ''}><span><b>Auf diesem Gerät angemeldet bleiben</b><span class="muted small">Du musst dich nicht jedes Mal neu anmelden. Abmelden geht oben über das Schloss.</span></span></label>`;
@@ -835,7 +769,7 @@ async function enter() {
     else { S.set.autoSum = false; save(); toast('Dein Handy schafft das Sprachmodell nicht. Die Spracherkennung läuft weiter.'); }
   }
   if (safeMode) toast('Die App ist mehrmals neu gestartet. Die KI startet erst, wenn du sie brauchst.');
-  if (location.hostname === 'localhost') window.__t = { get S() { return S; }, render, mut };
+  if (location.hostname === 'localhost') window.__t = { get S() { return S; }, render, mut, undo };
 }
 async function doBio() {
   lockBusy = true; lockErr = ''; renderLock();
@@ -854,7 +788,7 @@ function lock() {
 
 // ---------------- Backup ----------------
 async function backup(withAudio) {
-  await saving;
+  await flushSave();
   const box = await idb.get('kv', 'state');
   const out = { format: 'bullet-journal-backup', v: 1, user: META.user || '', created: new Date().toISOString(), salt: b64(META.salt), iter: META.iter, check: { iv: b64(META.check.iv), ct: b64(META.check.ct) }, state: { iv: b64(box.iv), ct: b64(box.ct) }, audio: [] };
   if (withAudio) for (const k of await idb.keys('audio')) { const a = await idb.get('audio', k); out.audio.push({ id: k, iv: b64(a.iv), ct: b64(a.ct), mime: a.mime }); }
@@ -1127,7 +1061,7 @@ AI.on(() => {
 // Automatisch sperren, wenn die App länger im Hintergrund war
 let hiddenAt = 0;
 document.addEventListener('visibilitychange', () => {
-  if (document.hidden) { hiddenAt = Date.now(); if (rec) stopRec(); }
+  if (document.hidden) { hiddenAt = Date.now(); flushSave(); if (rec) stopRec(); }
   else if (KEY && hiddenAt && Date.now() - hiddenAt > 5 * 60e3) idb.get('kv', 'bio').then(b => { if (b || !remember) lock(); }).catch(() => {});
 });
 

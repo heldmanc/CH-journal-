@@ -1,0 +1,47 @@
+# Bullet Journal — engineering rules
+
+Private, encrypted, offline-first PWA (vanilla JS, no build step) hosted on GitHub Pages.
+These rules apply to **every** change, by humans or by Claude.
+
+## Architecture
+| File | Responsibility |
+|---|---|
+| `index.html` | Shell, CSP (the network allowlist), manifest |
+| `app.js` | UI, state, encryption, storage, event handling |
+| `lib.js` | Pure helpers with no browser dependency (dates, German time parsing, periods, `.ics`). **New pure logic goes here** so it can be unit-tested. |
+| `ai.js` | Local AI (WebLLM + Whisper). Has a localhost-only mock (`localStorage['bujo.mockAI']='1'`) used by tests |
+| `sw.js` | Offline cache. Never reloads the page by itself |
+| `tests/unit/` | `node:test` unit tests for `lib.js` |
+| `tests/e2e/` | Playwright end-to-end tests, one spec per area, run on Android (Pixel 7) and desktop Chrome |
+
+## Workflow for every change
+1. **Write or update the test first** (or alongside): describe the expected behaviour as a test.
+2. Implement the smallest change that makes it pass.
+3. Run `npm test` (unit + E2E). Everything must be green. Never skip, `.only` or weaken a test to get green; if a test is wrong, fix the test and say why in the commit message.
+4. Bump the cache version `V` in `sw.js` when any shipped file changes; add new shipped files to `SHELL`.
+5. Commit with a message that says what changed for the user and why. Push only when green (the pre-push hook enforces this: `npm run hooks` once per clone). CI runs the same suite on every push.
+
+## Definition of Done
+A change is done only when all of these hold:
+- Acceptance criteria of the request are met and verified by an automated test.
+- Every bug fix has a regression test that fails without the fix.
+- `npm test` passes locally and CI is green on both projects (android, desktop).
+- No JavaScript errors in the console (the test fixture fails on any).
+- Privacy: data at rest stays AES-GCM encrypted; no plaintext in IndexedDB or localStorage; no new network hosts outside the CSP allowlist; nothing user-specific leaves the device.
+- UX: works at 360 px width without sideways scrolling, in light and dark theme, touch targets ≥ 40 px, nothing hidden behind the bottom navigation, typed input survives re-renders, the app never reloads itself.
+- Robustness: async work (AI, saving) never writes into stale state — always re-read by id (`entryById`); saving is immediate and flushed on `pagehide`.
+- Docs: README updated when usage changes; this file updated when rules change.
+
+## Coding conventions
+- German UI copy, short and friendly; code comments may be German or English.
+- Escape every user or model string with `esc()` before it goes into HTML.
+- Render functions are pure string builders; state changes go through `mut()` (undo + save).
+- Give interactive elements stable `id`s / `data-a` actions so tests can target them; give `<details>` an `id` so its open state survives re-renders.
+- No new runtime dependencies without a reason in the commit message; vendor them under `vendor/`.
+
+## Commands
+- `npm test` — everything (unit + E2E)
+- `npm run test:unit` — fast logic tests
+- `npm run test:e2e` — Playwright (`npx playwright test --project=android -g "Kalender"` to filter)
+- `npm run serve` — local server on http://localhost:4173
+- `npm run hooks` — enable the pre-push test gate
