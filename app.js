@@ -1,0 +1,817 @@
+// Bullet Journal — privat, verschlüsselt, lokal.
+// Alle Einträge liegen AES-256-verschlüsselt in IndexedDB auf diesem Gerät.
+// Der Schlüssel entsteht aus deinem Passwort und existiert nur im Arbeitsspeicher, solange die App entsperrt ist.
+import * as AI from './ai.js';
+
+const $ = (s, r = document) => r.querySelector(s);
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const pad = n => String(n).padStart(2, '0');
+const ymd = d => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+const pd = s => { const [y, m, d] = s.split('-').map(Number); return new Date(y, m - 1, d || 1); };
+const addD = (d, n) => { const x = new Date(d); x.setDate(x.getDate() + n); return x; };
+const today = () => { const d = new Date(); d.setHours(0, 0, 0, 0); return d; };
+const monday = d => addD(d, -((d.getDay() + 6) % 7));
+const isoW = d => { const t = new Date(d.getFullYear(), d.getMonth(), d.getDate() + 3 - ((d.getDay() + 6) % 7)); const j = new Date(t.getFullYear(), 0, 4); return 1 + Math.round(((t - j) / 864e5 - 3 + ((j.getDay() + 6) % 7)) / 7); };
+const mKey = d => `${d.getFullYear()}-${pad(d.getMonth() + 1)}`;
+const dim = (y, m) => new Date(y, m + 1, 0).getDate();
+const uid = () => crypto.getRandomValues(new Uint32Array(2)).join('').slice(0, 12) + Date.now().toString(36).slice(-3);
+const MON = ['Januar', 'Februar', 'März', 'April', 'Mai', 'Juni', 'Juli', 'August', 'September', 'Oktober', 'November', 'Dezember'];
+const DOW = ['Mo', 'Di', 'Mi', 'Do', 'Fr', 'Sa', 'So'];
+const fD = (d, o) => d.toLocaleDateString('de-DE', o);
+const hm = ts => { const d = new Date(ts); return `${pad(d.getHours())}:${pad(d.getMinutes())}`; };
+const mmss = s => `${Math.floor(s / 60)}:${pad(Math.round(s % 60))}`;
+const enc = new TextEncoder(), dec = new TextDecoder();
+
+const ICON = {
+  mic: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg>',
+  stop: '<svg viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="6" width="12" height="12" rx="2"/></svg>',
+  check: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5l4.5 4.5L19 7"/></svg>',
+  today: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="4" width="18" height="17" rx="3"/><path d="M3 9h18M8 2v4M16 2v4"/><circle cx="12" cy="15" r="2" fill="currentColor"/></svg>',
+  book: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 4h11a3 3 0 0 1 3 3v14H7a3 3 0 0 1-3-3z"/><path d="M4 18a3 3 0 0 1 3-3h11"/></svg>',
+  goal: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="5"/><circle cx="12" cy="12" r="1.5" fill="currentColor"/></svg>',
+  grid: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><path d="M15 17.5l2 2 4-4"/></svg>',
+  flag: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M5 21V4h11l-2 4 2 4H5"/></svg>',
+  gear: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg>',
+  lock: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>'
+};
+const TABS = [['heute', 'Heute', 'today'], ['buch', 'Tagebuch', 'book'], ['ziele', 'Ziele', 'goal'], ['tracker', 'Routinen', 'grid'], ['chall', 'Challenges', 'flag']];
+
+// ---------------- Speicher (IndexedDB) ----------------
+const idb = (() => {
+  let p;
+  const db = () => p || (p = new Promise((res, rej) => {
+    const r = indexedDB.open('bujo', 1);
+    r.onupgradeneeded = () => { r.result.createObjectStore('kv'); r.result.createObjectStore('audio'); };
+    r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error);
+  }));
+  const tx = async (store, mode, fn) => { const d = await db(); return new Promise((res, rej) => { const t = d.transaction(store, mode); const r = fn(t.objectStore(store)); t.oncomplete = () => res(r?.result); t.onerror = () => rej(t.error); }); };
+  return {
+    get: (s, k) => tx(s, 'readonly', o => o.get(k)),
+    set: (s, k, v) => tx(s, 'readwrite', o => o.put(v, k)),
+    del: (s, k) => tx(s, 'readwrite', o => o.delete(k)),
+    keys: s => tx(s, 'readonly', o => o.getAllKeys()),
+    clear: s => tx(s, 'readwrite', o => o.clear())
+  };
+})();
+
+// ---------------- Verschlüsselung ----------------
+let KEY = null;
+const b64 = buf => { const u = buf instanceof Uint8Array ? buf : new Uint8Array(buf); let s = ''; for (let i = 0; i < u.length; i += 0x8000) s += String.fromCharCode.apply(null, u.subarray(i, i + 0x8000)); return btoa(s); };
+const ub64 = s => Uint8Array.from(atob(s), c => c.charCodeAt(0));
+async function derive(pw, salt, iter) {
+  const k = await crypto.subtle.importKey('raw', enc.encode(pw), 'PBKDF2', false, ['deriveKey']);
+  return crypto.subtle.deriveKey({ name: 'PBKDF2', salt, iterations: iter, hash: 'SHA-256' }, k, { name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
+}
+async function seal(bytes, key = KEY) { const iv = crypto.getRandomValues(new Uint8Array(12)); return { iv, ct: await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, bytes) }; }
+const unseal = (b, key = KEY) => crypto.subtle.decrypt({ name: 'AES-GCM', iv: b.iv }, key, b.ct);
+const sealJSON = (o, key) => seal(enc.encode(JSON.stringify(o)), key);
+const unsealJSON = async (b, key) => JSON.parse(dec.decode(await unseal(b, key)));
+const ITER = 400000;
+
+// ---------------- Zustand ----------------
+let S = null, META = null;
+const ui = { tab: 'heute', d: 0, gs: 'w', go: 0, ts: 'w', to: 0, lt: 'task', q: '', edit: null, talk: null, cal: null, rtedit: null, sure: null, busy: {}, rec: null, play: null, dlg: null };
+const blank = () => ({ v: 1, routines: [], checks: {}, goals: [], challenges: [], log: {}, entries: [], set: { ai: false, model: 'std', stt: 'base', autoStt: true, autoSum: true, voice: '' }, draft: '' });
+function norm(s) {
+  const b = blank(); s = s && typeof s === 'object' ? s : {};
+  for (const k in b) if (s[k] == null) s[k] = b[k];
+  s.set = { ...b.set, ...s.set };
+  return s;
+}
+let saveT = 0, saving = Promise.resolve();
+function save() {
+  clearTimeout(saveT);
+  setStatus('Speichert …');
+  saveT = setTimeout(() => {
+    if (!KEY || !S) return;
+    const snap = JSON.stringify(S);
+    saving = saving.then(async () => { await idb.set('kv', 'state', await seal(enc.encode(snap))); setStatus('Verschlüsselt gespeichert'); })
+      .catch(e => setStatus('Speichern fehlgeschlagen: ' + e.message));
+  }, 250);
+}
+const undo = [];
+function mut(fn, noRender) { undo.push(JSON.stringify(S)); if (undo.length > 30) undo.shift(); fn(); save(); if (!noRender) render(); }
+function setStatus(t) { const e = $('#st'); if (e) e.textContent = t; }
+let toastT = 0;
+function toast(t) { let e = $('.toast'); if (!e) { e = document.createElement('div'); e.className = 'toast'; e.setAttribute('role', 'status'); document.body.append(e); } e.textContent = t; clearTimeout(toastT); toastT = setTimeout(() => e.remove(), 3500); }
+
+// ---------------- Perioden ----------------
+const curPeriod = (s, off) => {
+  const t = today();
+  if (s === 'w') return ymd(addD(monday(t), off * 7));
+  if (s === 'm') return mKey(new Date(t.getFullYear(), t.getMonth() + off, 1));
+  return String(t.getFullYear() + off);
+};
+const shiftP = (s, p, n) => s === 'w' ? ymd(addD(pd(p), 7 * n)) : s === 'm' ? mKey(new Date(+p.slice(0, 4), +p.slice(5, 7) - 1 + n, 1)) : String(+p + n);
+const pLabel = (s, p) => {
+  if (s === 'w') { const a = pd(p), b = addD(a, 6); return `KW ${isoW(a)} · ${a.getDate()}.${a.getMonth() !== b.getMonth() ? ' ' + MON[a.getMonth()].slice(0, 3) + '.' : ''}–${b.getDate()}. ${MON[b.getMonth()]}`; }
+  if (s === 'm') return `${MON[+p.slice(5, 7) - 1]} ${p.slice(0, 4)}`;
+  return p;
+};
+const pShort = (s, p) => s === 'w' ? `KW ${isoW(pd(p))}` : s === 'm' ? MON[+p.slice(5, 7) - 1] : p;
+const pEnd = (s, p) => s === 'w' ? addD(pd(p), 6) : s === 'm' ? new Date(+p.slice(0, 4), +p.slice(5, 7), 0) : new Date(+p, 11, 31);
+const SNAME = { w: 'Wochenziele', m: 'Monatsziele', y: 'Jahresziele' };
+const SNEXT = { w: 'nächste Woche', m: 'nächsten Monat', y: 'nächstes Jahr' };
+
+// ---------------- Routinen-Helfer ----------------
+const isChk = (rid, d) => !!S.checks[rid]?.[d];
+const weekCount = (rid, monKey) => { let n = 0; for (let i = 0; i < 7; i++) if (isChk(rid, ymd(addD(pd(monKey), i)))) n++; return n; };
+function streak(rid) {
+  let d = today(); if (!isChk(rid, ymd(d))) d = addD(d, -1);
+  let n = 0; while (isChk(rid, ymd(d))) { n++; d = addD(d, -1); }
+  return n;
+}
+const TGT = n => n === 7 ? 'täglich' : `${n}× pro Woche`;
+
+// ---------------- Kalender (.ics) ----------------
+function icsEsc(s) { return String(s).replace(/\\/g, '\\\\').replace(/;/g, '\\;').replace(/,/g, '\\,').replace(/\r?\n/g, '\\n'); }
+function ics({ title, desc = '', start, mins = 30, rrule = '', alarm = 0 }) {
+  const f = d => `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}T${pad(d.getHours())}${pad(d.getMinutes())}00`;
+  const now = new Date().toISOString().replace(/[-:]/g, '').replace(/\.\d+/, '');
+  const L = ['BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//Bullet Journal//DE', 'CALSCALE:GREGORIAN', 'METHOD:PUBLISH', 'BEGIN:VEVENT',
+    `UID:${uid()}@bullet-journal.local`, `DTSTAMP:${now}`, `DTSTART:${f(start)}`, `DTEND:${f(new Date(start.getTime() + mins * 6e4))}`,
+    `SUMMARY:${icsEsc(title)}`];
+  if (desc) L.push(`DESCRIPTION:${icsEsc(desc)}`);
+  if (rrule) L.push(`RRULE:${rrule}`);
+  L.push('BEGIN:VALARM', 'ACTION:DISPLAY', `DESCRIPTION:${icsEsc(title)}`, `TRIGGER:-PT${alarm}M`, 'END:VALARM', 'END:VEVENT', 'END:VCALENDAR');
+  return L.join('\r\n') + '\r\n';
+}
+function download(name, data, type) {
+  const url = URL.createObjectURL(new Blob([data], { type }));
+  const a = document.createElement('a'); a.href = url; a.download = name; document.body.append(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 4000);
+}
+const fileSafe = s => String(s).replace(/[^\p{L}\p{N} ._-]+/gu, '').trim().slice(0, 40) || 'Termin';
+const BYDAY = { 1: 'MO', 2: 'MO,TH', 3: 'MO,WE,FR', 4: 'MO,TU,TH,SA', 5: 'MO,TU,WE,TH,FR', 6: 'MO,TU,WE,TH,FR,SA' };
+
+// ---------------- Audio ----------------
+async function storeAudio(id, blob) { const b = await seal(await blob.arrayBuffer()); b.mime = blob.type; await idb.set('audio', id, b); }
+async function loadAudio(id) { const b = await idb.get('audio', id); if (!b) return null; return new Blob([await unseal(b)], { type: b.mime || 'audio/webm' }); }
+
+let player = null;
+async function play(id) {
+  if (player) { player.a.pause(); URL.revokeObjectURL(player.url); const was = player.id; player = null; ui.play = null; renderSoft(); if (was === id) return; }
+  const blob = await loadAudio(id); if (!blob) return toast('Keine Aufnahme gefunden.');
+  const url = URL.createObjectURL(blob); const a = new Audio(url);
+  player = { a, url, id }; ui.play = id; renderSoft();
+  a.onended = () => { if (player?.id === id) { URL.revokeObjectURL(url); player = null; ui.play = null; renderSoft(); } };
+  a.play().catch(() => toast('Wiedergabe nicht möglich.'));
+}
+
+// ---------------- Aufnahme ----------------
+const canRec = !!(navigator.mediaDevices?.getUserMedia && window.MediaRecorder);
+let rec = null;
+async function startRec(target) {
+  if (rec) return stopRec();
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } });
+    const mime = ['audio/webm;codecs=opus', 'audio/mp4', 'audio/webm', 'audio/ogg;codecs=opus'].find(m => MediaRecorder.isTypeSupported?.(m)) || '';
+    const mr = new MediaRecorder(stream, mime ? { mimeType: mime } : undefined);
+    const chunks = [];
+    mr.ondataavailable = e => e.data?.size && chunks.push(e.data);
+    rec = { mr, stream, chunks, t0: Date.now(), target, timer: setInterval(tickRec, 500) };
+    mr.onstop = () => finishRec(rec);
+    mr.start(1000);
+    ui.rec = target; render();
+  } catch (e) { toast('Mikrofon nicht verfügbar: ' + (e.message || e.name)); }
+}
+function tickRec() { const el = $('#rect'); if (el && rec) el.textContent = 'Aufnahme läuft · ' + mmss((Date.now() - rec.t0) / 1000); }
+function stopRec() { if (rec && rec.mr.state !== 'inactive') rec.mr.stop(); }
+async function finishRec(r) {
+  clearInterval(r.timer); r.stream.getTracks().forEach(t => t.stop());
+  const blob = new Blob(r.chunks, { type: r.mr.mimeType || 'audio/webm' });
+  const dur = (Date.now() - r.t0) / 1000;
+  rec = null; ui.rec = null;
+  if (!KEY) return;
+  if (dur < 0.8 || !blob.size) { render(); return toast('Aufnahme zu kurz.'); }
+  if (r.target === 'entry') {
+    const e = { id: uid(), date: ymd(addD(today(), ui.d)), ts: Date.now(), text: '', audio: true, dur, chat: [] };
+    await storeAudio(e.id, blob);
+    mut(() => S.entries.push(e));
+    if (S.set.ai && S.set.autoStt) runSTT(e.id, blob);
+  } else {
+    render();
+    if (!S.set.ai) return toast('Für Sprache im Dialog bitte zuerst die lokale KI einrichten.');
+    const id = r.target.slice(5);
+    ui.busy[id] = 'Wandle Sprache in Text um …'; renderSoft();
+    try { const pcm = await AI.toPCM(blob); await AI.loadSTT(S.set.stt); const t = await AI.transcribe(pcm); const box = $('#talkin'); if (box) { box.value = (box.value ? box.value + ' ' : '') + t; box.focus(); } }
+    catch (e) { toast('Spracherkennung: ' + e.message); }
+    delete ui.busy[id]; renderSoft();
+  }
+}
+
+// ---------------- KI-Funktionen ----------------
+const SYS = 'Du bist ein ruhiger, aufmerksamer Begleiter für ein privates Tagebuch. Antworte immer auf Deutsch und duze mich. /no_think';
+const SYS_TALK = `Du bist ein systemischer Gesprächspartner für mein privates Tagebuch. Du arbeitest mit Systemtheorie und systemischen Fragetechniken.
+So arbeitest du:
+- Betrachte mein Anliegen als Teil eines Systems: beteiligte Personen, Rollen, Erwartungen, Regeln, Kontexte (Arbeit, Familie, Freunde, ich selbst).
+- Suche Wechselwirkungen, Kreisläufe und Muster statt einfacher Ursache-Wirkung. Frag z. B.: Was passiert davor, was danach? Wer reagiert wie darauf?
+- Nutze zirkuläre Fragen (Wie würde X das sehen?), hypothetische Fragen, Skalierungsfragen (0–10), die Wunderfrage, Fragen nach Ausnahmen (Wann ist es anders?), nach Ressourcen und nach dem guten Grund oder Nutzen eines Problems.
+- Biete höchstens eine vorsichtige Hypothese an und frag, ob sie passt.
+- Stelle pro Antwort nur eine, höchstens zwei Fragen. Halte dich kurz (unter 110 Wörtern). Keine Ratschläge von oben herab, keine Diagnosen.
+- Wenn ich von Krisen, Selbstverletzung oder Suizidgedanken spreche: geh behutsam darauf ein und nenne die TelefonSeelsorge (0800 111 0 111, rund um die Uhr, kostenlos) und den Notruf 112.
+Antworte immer auf Deutsch und duze mich. /no_think`;
+
+async function ensureLLM() {
+  if (!S.set.ai) { ui.tab = 'set'; render(); toast('Richte zuerst die lokale KI ein.'); throw new Error('KI nicht eingerichtet'); }
+  return AI.loadLLM(S.set.model);
+}
+async function runSTT(id, blob) {
+  const e = S.entries.find(x => x.id === id); if (!e) return;
+  ui.busy[id] = 'Wandle Sprache in Text um …'; renderSoft();
+  try {
+    blob = blob || await loadAudio(id);
+    const pcm = await AI.toPCM(blob);
+    await AI.loadSTT(S.set.stt);
+    const t = await AI.transcribe(pcm);
+    delete ui.busy[id];
+    mut(() => { e.text = t || e.text; });
+    if (t && S.set.autoSum) runSum(id);
+  } catch (err) { delete ui.busy[id]; renderSoft(); toast('Spracherkennung: ' + err.message); }
+}
+async function runSum(id) {
+  const e = S.entries.find(x => x.id === id); if (!e?.text) return toast('Dieser Eintrag hat noch keinen Text.');
+  ui.busy[id] = 'Fasse zusammen …'; renderSoft();
+  try {
+    await ensureLLM();
+    const out = await AI.complete([{ role: 'system', content: SYS }, { role: 'user', content:
+`Hier ist ein gesprochener Tagebucheintrag (automatisch transkribiert, kann Fehler enthalten):
+"""
+${e.text.slice(0, 6000)}
+"""
+Antworte genau in diesem Format und erfinde nichts dazu:
+ZUSAMMENFASSUNG: 2 bis 4 Sätze in Ich-Form
+THEMEN: bis zu 4 Stichworte, mit Komma getrennt
+VORHABEN:
+- konkrete Vorhaben oder Aufgaben, die ich erwähnt habe (oder "- keine")` }], { max: 400, temp: 0.3 });
+    const sm = out.match(/ZUSAMMENFASSUNG:\s*([\s\S]*?)(?=\n\s*THEMEN:|\n\s*VORHABEN:|$)/i);
+    const th = out.match(/THEMEN:\s*(.*)/i);
+    const vh = out.split(/VORHABEN:/i)[1] || '';
+    delete ui.busy[id];
+    mut(() => {
+      e.sum = (sm ? sm[1] : out).trim();
+      e.topics = th ? th[1].split(/[,;]/).map(s => s.trim().replace(/^[-•*]\s*/, '')).filter(Boolean).slice(0, 4) : [];
+      e.tasks = vh.split('\n').map(s => s.replace(/^\s*[-•*\d.)]+\s*/, '').trim()).filter(s => s && !/^keine\.?$/i.test(s)).slice(0, 6);
+    });
+  } catch (err) { delete ui.busy[id]; renderSoft(); if (err.message !== 'KI nicht eingerichtet') toast('KI: ' + err.message); }
+}
+function talkMsgs(e) {
+  const intro = `Mein Tagebucheintrag vom ${fD(pd(e.date), { day: 'numeric', month: 'long', year: 'numeric' })}:
+"""
+${(e.text || '').slice(0, 3500)}
+"""
+Lass uns das systemisch durchgehen. Spiegle kurz, was du verstehst, und stell mir eine erste Frage.`;
+  return [{ role: 'system', content: SYS_TALK }, { role: 'user', content: intro }, ...e.chat.slice(-12)];
+}
+async function talkStep(id) {
+  const e = S.entries.find(x => x.id === id); if (!e) return;
+  ui.busy[id] = 'Denkt nach …'; ui.stream = ''; renderSoft();
+  try {
+    await ensureLLM();
+    let msgs = talkMsgs(e);
+    if (msgs[2]?.role === 'assistant' && e.chat.length > 12) msgs.splice(2, 1);
+    const out = await AI.complete(msgs, { max: 320, onText: t => { ui.stream = t; const s = $('#stream'); if (s) s.textContent = t || '…'; } });
+    delete ui.busy[id]; ui.stream = '';
+    mut(() => e.chat.push({ role: 'assistant', content: out || '(keine Antwort)' }));
+  } catch (err) { delete ui.busy[id]; renderSoft(); if (err.message !== 'KI nicht eingerichtet') toast('KI: ' + err.message); }
+}
+async function runInsight(id) {
+  const e = S.entries.find(x => x.id === id); if (!e?.chat.length) return;
+  ui.busy[id] = 'Hält Erkenntnisse fest …'; renderSoft();
+  try {
+    await ensureLLM();
+    const conv = e.chat.map(m => (m.role === 'user' ? 'Ich: ' : 'Begleiter: ') + m.content).join('\n');
+    const out = await AI.complete([{ role: 'system', content: SYS }, { role: 'user', content:
+`Fasse dieses systemische Gespräch über meinen Tagebucheintrag in 3 bis 5 kurzen Stichpunkten zusammen: sichtbar gewordene Muster und Wechselwirkungen, was mir wichtig ist, und ein möglicher kleiner nächster Schritt. Erfinde nichts.
+
+Eintrag: ${(e.text || '').slice(0, 2000)}
+
+Gespräch:
+${conv.slice(-5000)}` }], { max: 350, temp: 0.3 });
+    delete ui.busy[id];
+    mut(() => { e.insight = out; });
+  } catch (err) { delete ui.busy[id]; renderSoft(); if (err.message !== 'KI nicht eingerichtet') toast('KI: ' + err.message); }
+}
+
+// Vorlesen nur mit Stimmen, die auf dem Gerät laufen
+const localVoices = () => (window.speechSynthesis?.getVoices() || []).filter(v => v.localService && /^de/i.test(v.lang));
+function speak(text) {
+  const ss = window.speechSynthesis; if (!ss) return;
+  if (ss.speaking) { ss.cancel(); return; }
+  const v = localVoices(); if (!v.length) return toast('Keine deutsche Offline-Stimme auf diesem Gerät gefunden.');
+  const u = new SpeechSynthesisUtterance(text); u.lang = 'de-DE'; u.voice = v.find(x => x.name === S.set.voice) || v[0]; ss.speak(u);
+}
+window.speechSynthesis?.addEventListener?.('voiceschanged', () => KEY && renderSoft());
+
+// ---------------- Rendering ----------------
+const app = $('#app');
+let lastFocus = null;
+function render() {
+  if (!KEY) return renderLock();
+  const f = document.activeElement?.id; const sel = f && document.activeElement.selectionStart;
+  const y = window.scrollY;
+  app.innerHTML = shell();
+  if (f) { const el = document.getElementById(f); if (el) { el.focus({ preventScroll: true }); try { if (sel != null) el.setSelectionRange(sel, sel); } catch {} } }
+  window.scrollTo(0, y);
+}
+const renderSoft = render;
+
+function shell() {
+  const tabs = TABS.map(([k, l, i]) => `<button data-a="tab" data-t="${k}" ${ui.tab === k ? 'aria-current="page"' : ''}>${ICON[i]}<span>${l}</span></button>`).join('');
+  const view = { heute: vHeute, buch: vBuch, ziele: vZiele, tracker: vTracker, chall: vChall, set: vSet }[ui.tab]();
+  return `<header class="top"><div class="wrap"><span class="brand">Bullet Journal</span><nav class="tabs" aria-label="Bereiche">${tabs}</nav>
+  <span class="st" id="st" aria-live="polite">Verschlüsselt gespeichert</span>
+  <button class="icon" data-a="undo" title="Rückgängig" aria-label="Rückgängig" ${undo.length ? '' : 'disabled'}><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M9 14L4 9l5-5"/><path d="M4 9h10a6 6 0 0 1 0 12h-3"/></svg></button>
+  <button class="icon" data-a="tab" data-t="set" title="Privat & KI" aria-label="Einstellungen: Privat und KI" ${ui.tab === 'set' ? 'aria-current="page"' : ''}>${ICON.gear}</button>
+  <button class="icon" data-a="lock" title="Sperren" aria-label="Tagebuch sperren">${ICON.lock}</button></div></header>
+  <main class="wrap">${view}</main>
+  <nav class="bottom" aria-label="Bereiche"><div class="tabs">${tabs}</div></nav>`;
+}
+
+// ---- Heute ----
+function vHeute() {
+  const day = addD(today(), ui.d), key = ymd(day);
+  const L = S.log[key] || { items: [], mood: 0 };
+  const ents = S.entries.filter(e => e.date === key).sort((a, b) => b.ts - a.ts);
+  const active = S.routines;
+  const ch = S.challenges.filter(c => key >= c.start && key <= ymd(addD(pd(c.start), c.days - 1)));
+  const wk = curPeriod('w', 0), wg = S.goals.filter(g => g.scope === 'w' && g.period === ymd(monday(day)));
+  const isT = ui.d === 0;
+  return `
+  <section class="sec hero">
+    <div>
+      <div class="dayhd"><button class="mini" data-a="day" data-v="-1" aria-label="Vorheriger Tag">‹</button>
+        <div><h1>${isT ? 'Heute' : fD(day, { weekday: 'long' })}</h1><p>${fD(day, { weekday: isT ? 'long' : undefined, day: 'numeric', month: 'long', year: 'numeric' })} · KW ${isoW(day)}</p></div>
+        <button class="mini" data-a="day" data-v="1" aria-label="Nächster Tag" ${ui.d >= 0 ? 'disabled' : ''}>›</button>
+        ${!isT ? '<button class="ghost" data-a="day" data-v="0">Zu heute</button>' : ''}</div>
+      ${canRec ? `<div class="recbox"><button class="mic ${ui.rec === 'entry' ? 'on' : ''}" data-a="rec" aria-label="${ui.rec === 'entry' ? 'Aufnahme beenden' : 'Sprachnotiz aufnehmen'}">${ui.rec === 'entry' ? ICON.stop : ICON.mic}</button>
+        <div><p class="rect" id="rect">${ui.rec === 'entry' ? 'Aufnahme läuft …' : 'Tippen und frei sprechen'}</p>
+        <p class="muted small">${S.set.ai ? 'Wird lokal in Text umgewandelt' + (S.set.autoSum ? ' und zusammengefasst.' : '.') : 'Die Aufnahme bleibt verschlüsselt auf dem Gerät.'}</p></div></div>` : '<p class="muted">Sprachaufnahme wird von diesem Browser nicht unterstützt — schreib oder nutze die Diktiertaste deiner Tastatur.</p>'}
+    </div>
+    <form data-f="entry" class="write"><label for="draft">Oder schreiben</label>
+      <textarea id="draft" placeholder="Was beschäftigt dich heute? (Die Diktiertaste deiner Tastatur geht auch)">${esc(S.draft)}</textarea>
+      <div class="row"><button class="btn">Eintragen</button></div></form>
+  </section>
+  <div class="cols"><div>
+    <section class="sec"><h2>Einträge</h2>${ents.length ? ents.map(entryCard).join('') : '<p class="empty">Noch nichts für diesen Tag. Sprich einfach los.</p>'}</section>
+    <section class="sec"><h2>Daily Log</h2>
+      <ul class="bl">${L.items.map(it => logItem(it, key)).join('') || '<li class="muted small" style="border:0">Kurze Stichpunkte: Aufgaben, Termine, Notizen.</li>'}</ul>
+      <form data-f="log" class="addf" style="flex-wrap:wrap"><div class="types" role="group" aria-label="Art">${[['task', '•', 'Aufgabe'], ['event', '○', 'Termin'], ['note', '–', 'Notiz']].map(([k, g, l]) => `<button type="button" data-a="lt" data-v="${k}" aria-pressed="${ui.lt === k}" title="${l}" aria-label="${l}">${g}</button>`).join('')}</div>
+      <input type="text" id="logtxt" placeholder="Neuer Stichpunkt" autocomplete="off"><button class="btn">+</button></form>
+      <p class="legend"><b>•</b> Aufgabe <b>×</b> erledigt <b>&gt;</b> verschoben <b>○</b> Termin <b>–</b> Notiz</p>
+      <h3>Stimmung</h3><div class="row">${['mies', 'naja', 'okay', 'gut', 'super'].map((w, i) => `<button class="ghost" data-a="mood" data-v="${i + 1}" aria-pressed="${L.mood === i + 1}" style="${L.mood === i + 1 ? 'background:var(--hi);color:var(--hink);border-color:var(--hink)' : ''}">${w}</button>`).join('')}</div>
+    </section>
+  </div><div>
+    <section class="sec"><h2>Routinen</h2>${active.length ? active.map(r => habRow(r, key)).join('') : '<p class="empty">Noch keine Routinen.</p><button class="btn alt" data-a="tab" data-t="tracker">Routine anlegen</button>'}</section>
+    ${ch.length ? `<section class="sec"><h2>Challenges</h2>${ch.map(c => { const n = Math.round((day - pd(c.start)) / 864e5) + 1; const on = !!c.done[key]; return `<div class="hab"><button class="chk ${on ? 'on' : ''}" data-a="cchk" data-c="${c.id}" data-d="${key}" aria-pressed="${on}" aria-label="${esc(c.name)} erledigt">${on ? ICON.check : ''}</button><span class="n">${esc(c.name)}<span class="m">Tag ${n} von ${c.days} · ${Object.keys(c.done).length} geschafft</span></span></div>`; }).join('')}</section>` : ''}
+    <section class="sec"><h2>Wochenziele</h2>${checkin()}${wg.length ? `<ul class="bl">${wg.map(goalItem).join('')}</ul>` : '<p class="empty">Keine Ziele für diese Woche.</p>'}<button class="ghost" data-a="gotoGoals" data-s="w">Ziele bearbeiten</button></section>
+  </div></div>`;
+}
+function checkin() {
+  // Ziel-Check: offene Ziele aus abgelaufenen Perioden
+  const out = [];
+  for (const s of ['w', 'm', 'y']) {
+    const prev = curPeriod(s, -1);
+    const open = S.goals.filter(g => g.scope === s && g.period === prev && g.status === 'open');
+    if (open.length) out.push(`<div class="note"><b>Ziel-Check ${pShort(s, prev)}:</b> ${open.length} ${open.length === 1 ? 'Ziel ist' : 'Ziele sind'} offen geblieben. <span class="row" style="margin-top:6px"><button class="ghost" data-a="gotoGoals" data-s="${s}" data-o="-1">Durchgehen</button><button class="ghost" data-a="gmigall" data-s="${s}" data-p="${prev}">Alle übernehmen</button></span></div>`);
+  }
+  const d = new Date().getDay();
+  if ((d === 0 || d === 1) && !out.length) out.push(`<div class="note">Wochenrückblick: Was lief gut, was nimmst du mit? Sprich es ein oder schau in den Tracker.</div>`);
+  return out.join('');
+}
+function habRow(r, key) {
+  const on = isChk(r.id, key), wc = weekCount(r.id, ymd(monday(pd(key)))), s = streak(r.id);
+  return `<div class="hab"><button class="chk ${on ? 'on' : ''}" data-a="chk" data-r="${r.id}" data-d="${key}" aria-pressed="${on}" aria-label="${esc(r.name)} erledigt">${on ? ICON.check : ''}</button>
+  <span class="n">${esc(r.name)}<span class="m">${wc} von ${r.target} diese Woche${s > 1 ? ` · Serie ${s} Tage` : ''}</span></span></div>`;
+}
+function logItem(it, key) {
+  const g = it.t === 'note' ? '–' : it.t === 'event' ? (it.done ? '⊗' : '○') : it.done === 'mig' ? '&gt;' : it.done ? '×' : '•';
+  const cls = it.done === 'mig' ? 'mig' : it.done ? 'done' : '';
+  return `<li class="${cls}"><button class="sig" data-a="ltog" data-d="${key}" data-i="${it.id}" aria-label="Status ändern">${g}</button><span class="t">${esc(it.text)}</span>
+  ${it.t === 'task' && !it.done ? `<button class="mini" data-a="lmig" data-d="${key}" data-i="${it.id}" title="Auf morgen verschieben" aria-label="Auf morgen verschieben">›</button>` : ''}
+  <button class="mini" data-a="ldel" data-d="${key}" data-i="${it.id}" title="Löschen" aria-label="Löschen">✕</button></li>`;
+}
+function entryCard(e) {
+  const busy = ui.busy[e.id];
+  const editing = ui.edit === e.id;
+  return `<article class="entry" id="e-${e.id}"><header><time>${hm(e.ts)}</time>
+    ${ui.tab === 'buch' ? `<span class="muted small">${fD(pd(e.date), { weekday: 'short', day: 'numeric', month: 'short' })}</span>` : ''}
+    ${e.audio ? `<button class="ghost" data-a="play" data-id="${e.id}">${ui.play === e.id ? '■ Stopp' : '▶ Anhören'} (${mmss(e.dur || 0)})</button>` : ''}
+    ${busy ? `<span class="chip busy">${esc(busy)}</span>` : ''}</header>
+    ${e.sum ? `<div class="sum"><b>Zusammenfassung</b><p>${esc(e.sum)}</p>${(e.topics || []).map(t => `<span class="chip">${esc(t)}</span> `).join('')}
+      ${e.tasks?.length ? `<ul class="tasks">${e.tasks.map((t, i) => `<li><span>• ${esc(t)}</span><button class="ghost" data-a="t2g" data-id="${e.id}" data-i="${i}" data-s="w">+ Wochenziel</button><button class="ghost" data-a="t2l" data-id="${e.id}" data-i="${i}">+ Daily Log</button></li>`).join('')}</ul>` : ''}</div>` : ''}
+    ${editing ? `<form data-f="edit" data-id="${e.id}" class="write"><textarea id="edtxt" rows="6">${esc(e.text)}</textarea><div class="row"><button type="button" class="ghost" data-a="editx">Abbrechen</button><button class="btn">Speichern</button></div></form>`
+      : e.text ? (e.sum ? `<details><summary>Volltext</summary><p class="txt">${esc(e.text)}</p></details>` : `<p class="txt">${esc(e.text)}</p>`) : (busy ? '' : '<p class="muted small">Noch kein Text zu dieser Aufnahme.</p>')}
+    ${e.insight ? `<div class="ins"><b>Erkenntnisse aus dem Dialog</b><p class="txt">${esc(e.insight)}</p></div>` : ''}
+    <div class="acts">
+      ${e.audio && !e.text ? `<button class="ghost" data-a="stt" data-id="${e.id}" ${busy ? 'disabled' : ''}>In Text umwandeln</button>` : ''}
+      ${e.text ? `<button class="ghost" data-a="sum" data-id="${e.id}" ${busy ? 'disabled' : ''}>${e.sum ? 'Neu zusammenfassen' : 'Zusammenfassen'}</button>
+      <button class="ghost" data-a="talk" data-id="${e.id}" ${busy ? 'disabled' : ''}>${ui.talk === e.id ? 'Dialog schließen' : 'Systemisch durchdenken'}</button>` : ''}
+      ${e.text && localVoices().length ? `<button class="ghost" data-a="speak" data-id="${e.id}">Vorlesen</button>` : ''}
+      <button class="ghost" data-a="edit" data-id="${e.id}">Bearbeiten</button>
+      <button class="ghost" data-a="edel" data-id="${e.id}">Löschen</button>
+    </div>${ui.talk === e.id ? talkPanel(e) : ''}</article>`;
+}
+function talkPanel(e) {
+  const busy = ui.busy[e.id];
+  return `<div class="talk"><p class="muted small">Systemischer Dialog · läuft lokal auf deinem Gerät</p>
+  <ol class="msgs">${e.chat.map(m => `<li class="${m.role}">${esc(m.content)}</li>`).join('')}${busy === 'Denkt nach …' ? `<li class="assistant" id="stream">${esc(ui.stream || '…')}</li>` : ''}</ol>
+  <form data-f="talk" data-id="${e.id}" class="write"><textarea id="talkin" rows="3" placeholder="Deine Antwort …"></textarea>
+  <div class="row">${canRec ? `<button type="button" class="ghost" data-a="trec" data-id="${e.id}">${ui.rec === 'talk:' + e.id ? '■ Stopp' : 'Sprechen'}</button>` : ''}<span class="grow"></span>
+  ${e.chat.length > 1 ? `<button type="button" class="ghost" data-a="ins" data-id="${e.id}" ${busy ? 'disabled' : ''}>Erkenntnisse festhalten</button>` : ''}
+  <button class="btn" ${busy ? 'disabled' : ''}>Senden</button></div></form></div>`;
+}
+
+// ---- Tagebuch ----
+function vBuch() {
+  return `<section class="sec"><h2>Tagebuch</h2>
+  <input type="search" id="q" placeholder="Einträge durchsuchen" value="${esc(ui.q)}" aria-label="Einträge durchsuchen">
+  <div id="elist" style="margin-top:12px">${entryList()}</div></section>`;
+}
+function entryList() {
+  const q = ui.q.trim().toLowerCase();
+  const list = S.entries.filter(e => !q || [e.text, e.sum, e.insight, ...(e.topics || [])].join(' ').toLowerCase().includes(q)).sort((a, b) => b.ts - a.ts);
+  if (!list.length) return `<p class="empty">${q ? 'Nichts gefunden.' : 'Noch keine Einträge. Auf „Heute“ kannst du loslegen.'}</p>`;
+  return list.map(entryCard).join('');
+}
+
+// ---- Ziele ----
+function vZiele() {
+  const s = ui.gs, p = curPeriod(s, ui.go);
+  return `<section class="sec">
+  <div class="seg" role="group" aria-label="Zeitraum">${[['w', 'Woche'], ['m', 'Monat'], ['y', 'Jahr']].map(([k, l]) => `<button data-a="gs" data-v="${k}" aria-pressed="${s === k}">${l}</button>`).join('')}</div>
+  <div class="navp"><button class="mini" data-a="go" data-v="-1" aria-label="Zurück">‹</button><h2>${SNAME[s]} · ${pLabel(s, p)}</h2><button class="mini" data-a="go" data-v="1" aria-label="Weiter">›</button></div>
+  ${ui.go ? '<button class="ghost" data-a="go" data-v="0">Zur aktuellen Periode</button>' : ''}
+  ${goalBlock(s, p)}</section>`;
+}
+function goalBlock(s, p) {
+  const gs = S.goals.filter(g => g.scope === s && g.period === p);
+  const prev = shiftP(s, p, -1), open = S.goals.filter(g => g.scope === s && g.period === prev && g.status === 'open');
+  const done = gs.filter(g => g.status === 'done').length, rel = gs.filter(g => g.status !== 'mig' && g.status !== 'drop').length;
+  return `${open.length ? `<div class="note">${open.length} offene${open.length === 1 ? 's Ziel' : ' Ziele'} aus ${pShort(s, prev)} <button class="ghost" data-a="gmigall" data-s="${s}" data-p="${prev}">übernehmen</button></div>` : ''}
+  ${rel ? `<div class="score"><span class="big">${done}/${rel}</span><span class="muted">erreicht</span></div><div class="bar" style="margin-bottom:12px"><i style="width:${Math.round(done / rel * 100)}%"></i></div>` : ''}
+  <ul class="bl">${gs.map(goalItem).join('') || '<li class="muted" style="border:0">Noch keine Ziele. Was willst du in diesem Zeitraum erreichen?</li>'}</ul>
+  <form data-f="goal" data-s="${s}" data-p="${p}" class="addf"><input type="text" id="g-${s}" placeholder="Neues Ziel" autocomplete="off"><button class="btn">+</button></form>`;
+}
+function goalItem(g) {
+  const sig = g.status === 'done' ? '×' : g.status === 'mig' ? '&gt;' : g.status === 'drop' ? '–' : '•';
+  const cls = { done: 'done', mig: 'mig', drop: 'drop' }[g.status] || '';
+  const calOpen = ui.cal === g.id, end = pEnd(g.scope, g.period);
+  return `<li class="${cls}" style="flex-wrap:wrap"><button class="sig" data-a="gtog" data-id="${g.id}" aria-label="Erledigt umschalten">${sig}</button><span class="t">${esc(g.text)}${g.status === 'mig' ? ' <span class="muted small">→ ' + SNEXT[g.scope] + '</span>' : ''}</span>
+  ${g.status === 'open' ? `<button class="mini" data-a="gcal" data-id="${g.id}" title="In den Kalender" aria-label="In den Kalender">${ICON.today}</button><button class="mini" data-a="gmig" data-id="${g.id}" title="In ${SNEXT[g.scope]} verschieben" aria-label="Verschieben">›</button><button class="mini" data-a="gdrop" data-id="${g.id}" title="Streichen" aria-label="Streichen">–</button>` : ''}
+  ${g.status === 'drop' ? `<button class="mini" data-a="gdrop" data-id="${g.id}" title="Wieder aufnehmen" aria-label="Wieder aufnehmen">↺</button>` : ''}
+  <button class="mini" data-a="gdel" data-id="${g.id}" title="Löschen" aria-label="Löschen">✕</button>
+  ${calOpen ? `<form data-f="gcal" data-id="${g.id}" class="calf" style="width:100%"><span class="small muted" style="width:100%">Erinnerung im Kalender (lädt eine Termin-Datei, die du in deinen Kalender übernimmst):</span>
+    <input type="date" id="gc-d" value="${ymd(end)}" aria-label="Datum"><input type="time" id="gc-t" value="18:00" aria-label="Uhrzeit"><button class="btn">Termin laden</button></form>` : ''}</li>`;
+}
+
+// ---- Tracker ----
+function vTracker() {
+  const s = ui.ts;
+  let body = '';
+  if (s === 'w') {
+    const m0 = addD(monday(today()), ui.to * 7), days = [...Array(7)].map((_, i) => addD(m0, i)), tk = ymd(today());
+    const tot = S.routines.reduce((a, r) => a + r.target, 0), got = S.routines.reduce((a, r) => a + Math.min(r.target, weekCount(r.id, ymd(m0))), 0);
+    body = `<div class="navp"><button class="mini" data-a="to" data-v="-1" aria-label="Zurück">‹</button><h2>${pLabel('w', ymd(m0))}</h2><button class="mini" data-a="to" data-v="1" aria-label="Weiter" ${ui.to >= 0 ? 'disabled' : ''}>›</button></div>
+    ${tot ? `<div class="score"><span class="big">${Math.round(got / tot * 100)} %</span><span class="muted">deiner Wochenziele bei den Routinen</span></div>` : ''}
+    ${S.routines.length ? `<div class="scroll"><table class="grid"><thead><tr><th></th>${days.map((d, i) => `<th class="${ymd(d) === tk ? 'today' : ''}">${DOW[i]}<br>${d.getDate()}</th>`).join('')}</tr></thead><tbody>
+    ${S.routines.map(r => `<tr><td class="nm">${esc(r.name)}<span class="m">${weekCount(r.id, ymd(m0))} von ${r.target}</span></td>${days.map(d => { const k = ymd(d), on = isChk(r.id, k); return `<td><button class="chk ${on ? 'on' : ''}" data-a="chk" data-r="${r.id}" data-d="${k}" aria-pressed="${on}" aria-label="${esc(r.name)} ${k}" ${k > tk ? 'disabled' : ''}>${on ? ICON.check : ''}</button></td>`; }).join('')}</tr>`).join('')}
+    </tbody></table></div>` : ''}`;
+  } else if (s === 'm') {
+    const t = today(), md = new Date(t.getFullYear(), t.getMonth() + ui.to, 1), n = dim(md.getFullYear(), md.getMonth()), tk = ymd(t);
+    const days = [...Array(n)].map((_, i) => new Date(md.getFullYear(), md.getMonth(), i + 1));
+    const el = days.filter(d => ymd(d) <= tk).length;
+    body = `<div class="navp"><button class="mini" data-a="to" data-v="-1" aria-label="Zurück">‹</button><h2>${MON[md.getMonth()]} ${md.getFullYear()}</h2><button class="mini" data-a="to" data-v="1" aria-label="Weiter" ${ui.to >= 0 ? 'disabled' : ''}>›</button></div>
+    ${S.routines.length ? `<div class="scroll"><table class="grid m"><thead><tr><th></th>${days.map(d => `<th class="${ymd(d) === tk ? 'today' : ''}">${d.getDate()}<br>${DOW[(d.getDay() + 6) % 7].slice(0, 1)}</th>`).join('')}<th></th></tr></thead><tbody>
+    ${S.routines.map(r => { const c = days.filter(d => isChk(r.id, ymd(d))).length, exp = r.target / 7 * el; return `<tr><td class="nm">${esc(r.name)}</td>${days.map(d => { const k = ymd(d), on = isChk(r.id, k); return `<td><button class="chk ${on ? 'on' : ''}" data-a="chk" data-r="${r.id}" data-d="${k}" aria-pressed="${on}" aria-label="${esc(r.name)} ${k}" ${k > tk ? 'disabled' : ''}>${on ? ICON.check : ''}</button></td>`; }).join('')}<td class="cnt">${exp ? Math.min(100, Math.round(c / exp * 100)) + ' %' : ''}</td></tr>`; }).join('')}
+    </tbody></table></div>` : ''}`;
+  } else {
+    const Y = today().getFullYear() + ui.to, tk = ymd(today());
+    body = `<div class="navp"><button class="mini" data-a="to" data-v="-1" aria-label="Zurück">‹</button><h2>${Y}</h2><button class="mini" data-a="to" data-v="1" aria-label="Weiter" ${ui.to >= 0 ? 'disabled' : ''}>›</button></div>
+    ${MON.map((mn, m) => {
+      const n = dim(Y, m); let el = 0, c = 0;
+      for (let i = 1; i <= n; i++) { const k = ymd(new Date(Y, m, i)); if (k > tk) break; el++; for (const r of S.routines) if (isChk(r.id, k)) c++; }
+      const exp = S.routines.reduce((a, r) => a + r.target / 7 * el, 0), pct = exp ? Math.min(100, Math.round(c / exp * 100)) : 0;
+      const mg = S.goals.filter(g => g.scope === 'm' && g.period === `${Y}-${pad(m + 1)}`), md = mg.filter(g => g.status === 'done').length;
+      return `<button class="yr" data-a="ymon" data-y="${Y}" data-m="${m}" aria-label="${mn} öffnen"><span>${mn}</span><div class="bar"><i style="width:${pct}%"></i></div><em>${el ? pct + ' %' : '–'}${mg.length ? `<br>${md}/${mg.length} Ziele` : ''}</em></button>`;
+    }).join('')}`;
+  }
+  return `<section class="sec"><div class="seg" role="group" aria-label="Ansicht">${[['w', 'Woche'], ['m', 'Monat'], ['y', 'Jahr']].map(([k, l]) => `<button data-a="ts" data-v="${k}" aria-pressed="${s === k}">${l}</button>`).join('')}</div>${body}
+  ${!S.routines.length ? '<p class="empty">Leg unten deine erste Routine an.</p>' : ''}</section>
+  <section class="sec"><h2>Routinen verwalten</h2>
+  ${S.routines.map(r => ui.rtedit === r.id ? `<form data-f="rte" data-id="${r.id}" class="rt"><div class="rtf"><div><label for="rte-n">Name</label><input type="text" id="rte-n" value="${esc(r.name)}"></div>
+    <div><label for="rte-t">Häufigkeit</label><select id="rte-t">${[7, 6, 5, 4, 3, 2, 1].map(n => `<option value="${n}" ${r.target === n ? 'selected' : ''}>${TGT(n)}</option>`).join('')}</select></div>
+    <div><label for="rte-h">Erinnerung um</label><input type="time" id="rte-h" value="${esc(r.time || '08:00')}"></div></div>
+    <div class="row"><button class="btn">Speichern</button><button type="button" class="ghost" data-a="rcal" data-id="${r.id}">Erinnerung in Kalender</button><button type="button" class="ghost" data-a="rdel" data-id="${r.id}">Löschen</button><button type="button" class="ghost" data-a="rtx">Schließen</button></div></form>`
+    : `<div class="hab rt"><span class="n">${esc(r.name)}<span class="m">${TGT(r.target)}${streak(r.id) > 1 ? ' · Serie ' + streak(r.id) + ' Tage' : ''}</span></span><button class="ghost" data-a="rted" data-id="${r.id}">Bearbeiten</button></div>`).join('')}
+  <form data-f="rt" class="rtf"><div><label for="rt-n">Neue Routine</label><input type="text" id="rt-n" placeholder="z. B. 20 Minuten lesen" autocomplete="off"></div>
+  <div><label for="rt-t">Häufigkeit</label><select id="rt-t">${[7, 6, 5, 4, 3, 2, 1].map(n => `<option value="${n}">${TGT(n)}</option>`).join('')}</select></div>
+  <div style="align-self:end"><button class="btn" style="width:100%">Anlegen</button></div></form>
+  ${!S.routines.length ? `<p class="small muted">Ideen zum Antippen:</p><div class="row">${['Meditieren', 'Sport', '20 Min lesen', 'Tagebuch sprechen', 'Kein Handy nach 22 Uhr', '2 Liter trinken'].map(x => `<button class="ghost" data-a="rtq" data-v="${x}">${x}</button>`).join('')}</div>` : ''}</section>`;
+}
+
+// ---- Challenges ----
+function vChall() {
+  const tk = ymd(today());
+  return `<section class="sec"><h2>Challenges</h2>
+  ${S.challenges.length ? S.challenges.slice().sort((a, b) => b.start.localeCompare(a.start)).map(c => {
+    const end = ymd(addD(pd(c.start), c.days - 1)), n = Object.keys(c.done).length, over = tk > end, notyet = tk < c.start;
+    const dayN = Math.min(c.days, Math.round((today() - pd(c.start)) / 864e5) + 1);
+    return `<div class="ch"><div class="row"><h3 class="grow" style="margin:0">${esc(c.name)}</h3><button class="ghost" data-a="ccal" data-id="${c.id}">Erinnerung in Kalender</button><button class="ghost" data-a="cdel" data-id="${c.id}">Löschen</button></div>
+    ${c.why ? `<p class="muted">Warum: ${esc(c.why)}</p>` : ''}
+    <p>${notyet ? `Startet am ${fD(pd(c.start), { day: 'numeric', month: 'long' })}` : over ? `Abgeschlossen: <b>${n} von ${c.days}</b> Tagen geschafft` : `Tag ${dayN} von ${c.days} · <b>${n}</b> geschafft · noch ${c.days - dayN} Tage`}</p>
+    <div class="bar"><i style="width:${Math.round(n / c.days * 100)}%"></i></div>
+    <div class="days">${[...Array(c.days)].map((_, i) => { const k = ymd(addD(pd(c.start), i)), on = !!c.done[k]; return `<button class="${on ? 'on' : ''} ${k === tk ? 'td' : ''}" data-a="cchk" data-c="${c.id}" data-d="${k}" aria-pressed="${on}" aria-label="Tag ${i + 1}" ${k > tk ? 'disabled' : ''}>${i + 1}</button>`; }).join('')}</div></div>`;
+  }).join('') : '<p class="empty">Noch keine Challenge. Wie wäre es mit 30 Tagen etwas Neuem?</p>'}</section>
+  <section class="sec"><h2>Neue Challenge</h2><form data-f="ch" class="rtf" style="grid-template-columns:minmax(0,1fr)">
+  <div><label for="ch-n">Was willst du durchziehen?</label><input type="text" id="ch-n" placeholder="z. B. 30 Tage jeden Morgen 10 Minuten meditieren" autocomplete="off"></div>
+  <div class="row"><div class="grow"><label for="ch-d">Dauer</label><select id="ch-d">${[7, 14, 21, 30, 66, 100].map(n => `<option value="${n}" ${n === 30 ? 'selected' : ''}>${n} Tage</option>`).join('')}</select></div>
+  <div class="grow"><label for="ch-s">Start</label><input type="date" id="ch-s" value="${ymd(today())}"></div></div>
+  <div><label for="ch-w">Warum ist dir das wichtig? (optional)</label><input type="text" id="ch-w" autocomplete="off"></div>
+  <div><button class="btn">Challenge starten</button></div></form></section>`;
+}
+
+// ---- Einstellungen ----
+function vSet() {
+  const a = AI.st, g = a.gpu;
+  const pct = x => Math.round((x || 0) * 100);
+  return `<section class="sec"><h2>Privatsphäre</h2>
+  <ul class="priv">
+    <li>Alle Einträge, Aufnahmen und Ziele liegen <b>verschlüsselt (AES-256)</b> nur auf diesem Gerät. Ohne dein Passwort kann sie niemand lesen — auch nicht das Betriebssystem, Backups oder ein Anbieter.</li>
+    <li>Die App schickt <b>keine Daten ins Internet</b>. Eine Sicherheitsregel im Code erlaubt nur das einmalige Herunterladen der KI-Modelle (von Hugging Face und GitHub). Dabei wird nichts von dir gesendet.</li>
+    <li>Spracherkennung, Zusammenfassung und Dialog laufen mit einer <b>lokalen KI</b> auf deinem Gerät.</li>
+    <li>Kalender-Erinnerungen sind Dateien, die du selbst in deinen Kalender übernimmst. Nur der Titel des Ziels landet dort.</li>
+    <li>Passwort vergessen heißt Daten weg. Es gibt keine Hintertür. Mach ab und zu ein verschlüsseltes Backup.</li>
+  </ul></section>
+  <section class="sec"><h2>Lokale KI</h2>
+  ${g === null ? '<p class="muted">Prüfe Gerät …</p>' : g.ok ? `<p>Dein Gerät unterstützt WebGPU${g.f16 ? '' : ' (ohne f16, Modelle sind etwas größer)'}.</p>` : '<div class="note err">Dieser Browser bietet kein WebGPU. Spracherkennung funktioniert trotzdem, Zusammenfassung und Dialog nicht. Am besten: aktuelles Chrome auf Android oder Safari ab iOS 26.</div>'}
+  <h3>Sprachmodell für Zusammenfassung & Dialog</h3>
+  ${Object.entries(AI.MODELS).map(([k, m]) => `<label class="opt"><input type="radio" name="model" value="${k}" data-a="setmodel" ${S.set.model === k ? 'checked' : ''}><span><b>${m.label} · ${m.size}</b><span class="muted small">${m.hint}</span></span></label>`).join('')}
+  <h3>Spracherkennung (Whisper)</h3>
+  ${Object.entries(AI.STT).map(([k, m]) => `<label class="opt"><input type="radio" name="stt" value="${k}" data-a="setstt" ${S.set.stt === k ? 'checked' : ''}><span><b>${m.label} · ${m.size}</b></span></label>`).join('')}
+  <h3>Status</h3>
+  <p>Spracherkennung: <b>${{ off: 'nicht geladen', loading: 'lädt …', ready: 'bereit', error: 'Fehler' }[a.stt]}</b></p>
+  ${a.stt === 'loading' ? `<div class="prog"><i style="width:${pct(a.sttP)}%"></i></div><p class="small muted">${pct(a.sttP)} %</p>` : ''}
+  <p>Sprachmodell: <b>${{ off: 'nicht geladen', loading: 'lädt …', ready: 'bereit', error: 'Fehler' }[a.llm]}</b></p>
+  ${a.llm === 'loading' ? `<div class="prog"><i style="width:${pct(a.llmP)}%"></i></div><p class="small muted">${esc(a.llmText)}</p>` : ''}
+  ${a.err ? `<div class="note err">${esc(a.err)}</div>` : ''}
+  <div class="row"><button class="btn hi" data-a="aiload">${S.set.ai ? 'KI jetzt starten' : 'KI herunterladen & einrichten'}</button>${S.set.ai ? '<button class="ghost" data-a="aidel">Modelle vom Gerät löschen</button>' : ''}</div>
+  <p class="small muted">Einmaliger Download im WLAN empfohlen. Danach starten die Modelle offline aus dem Gerätespeicher, das dauert bei jedem App-Start ein paar Sekunden.</p>
+  <label class="opt"><input type="checkbox" data-a="setauto" data-k="autoStt" ${S.set.autoStt ? 'checked' : ''}><span><b>Aufnahmen automatisch in Text umwandeln</b></span></label>
+  <label class="opt"><input type="checkbox" data-a="setauto" data-k="autoSum" ${S.set.autoSum ? 'checked' : ''}><span><b>Einträge automatisch zusammenfassen</b></span></label>
+  ${localVoices().length ? `<h3>Vorlesestimme (offline)</h3><select id="voice" data-a="voice">${localVoices().map(v => `<option ${S.set.voice === v.name ? 'selected' : ''}>${esc(v.name)}</option>`).join('')}</select>` : ''}
+  </section>
+  <section class="sec"><h2>Backup</h2>
+  <p>Das Backup ist genauso verschlüsselt wie das Tagebuch und nur mit deinem Passwort lesbar. Damit kannst du auch auf ein neues Handy umziehen.</p>
+  <div class="row"><button class="btn alt" data-a="bak" data-v="1">Backup mit Aufnahmen</button><button class="btn alt" data-a="bak" data-v="0">Backup nur Text</button></div>
+  <h3>Passwort ändern</h3>
+  <form data-f="pw" class="rtf" style="grid-template-columns:minmax(0,1fr)"><input type="password" id="pw-old" placeholder="Aktuelles Passwort" autocomplete="current-password"><input type="password" id="pw-new" placeholder="Neues Passwort (mind. 8 Zeichen)" autocomplete="new-password"><div><button class="btn alt">Ändern</button></div></form>
+  </section>
+  <section class="sec"><h2>Alles löschen</h2><p>Löscht Tagebuch, Aufnahmen und Ziele unwiderruflich von diesem Gerät.</p>
+  <button class="btn warn" data-a="wipe">${ui.sure === 'wipe' ? 'Wirklich alles löschen? Nochmal tippen' : 'Alles löschen'}</button></section>`;
+}
+
+// ---- Sperrbildschirm ----
+let lockMode = 'unlock', lockErr = '', lockBusy = false, importBox = null;
+function renderLock() {
+  const t = lockMode;
+  app.innerHTML = `<div class="lock"><div class="lockcard">
+  <h1>Bullet Journal</h1>
+  ${t === 'create' ? `<p>Dein privates Tagebuch. Wähle ein Passwort — damit wird alles auf diesem Gerät verschlüsselt.</p>
+    <form data-f="create"><div><label for="p1">Passwort (mind. 8 Zeichen)</label><input type="password" id="p1" autocomplete="new-password" required minlength="8"></div>
+    <div><label for="p2">Passwort wiederholen</label><input type="password" id="p2" autocomplete="new-password" required></div>
+    <p class="small muted">Es gibt keine Wiederherstellung. Merk dir das Passwort gut.</p>
+    <button class="btn" ${lockBusy ? 'disabled' : ''}>${lockBusy ? 'Verschlüssele …' : 'Tagebuch anlegen'}</button></form>`
+  : t === 'import' ? `<p>Backup gefunden. Gib das Passwort ein, mit dem es erstellt wurde.</p>
+    <form data-f="import"><div><label for="pi">Passwort des Backups</label><input type="password" id="pi" autocomplete="current-password" required></div>
+    <button class="btn" ${lockBusy ? 'disabled' : ''}>${lockBusy ? 'Entschlüssele …' : 'Backup einspielen'}</button><button type="button" class="ghost" data-a="lockback">Abbrechen</button></form>`
+  : `<p>Gesperrt. Deine Einträge sind verschlüsselt.</p>
+    <form data-f="unlock"><div><label for="pu">Passwort</label><input type="password" id="pu" autocomplete="current-password" required autofocus></div>
+    <button class="btn" ${lockBusy ? 'disabled' : ''}>${lockBusy ? 'Entsperre …' : 'Entsperren'}</button></form>`}
+  ${lockErr ? `<div class="note err" role="alert">${esc(lockErr)}</div>` : ''}
+  <p class="small muted" style="margin-top:16px">${t !== 'import' ? '<label class="ghost" style="display:inline-flex;align-items:center;font-weight:600;cursor:pointer">Backup einspielen<input type="file" id="impfile" accept=".json,application/json" class="sr"></label>' : ''}</p>
+  </div></div>`;
+  setTimeout(() => $('#pu,#p1,#pi')?.focus(), 30);
+}
+async function enter() {
+  lockErr = ''; lockBusy = false;
+  try { navigator.storage?.persist?.(); } catch {}
+  AI.gpuInfo().then(() => ui.tab === 'set' && renderSoft());
+  render();
+  if (S.set.ai && S.set.autoStt && canRec) AI.loadSTT(S.set.stt).catch(() => {});
+}
+function lock() {
+  stopRec(); if (player) { player.a.pause(); player = null; }
+  try { speechSynthesis.cancel(); } catch {}
+  KEY = null; S = null; undo.length = 0; ui.talk = ui.edit = null; ui.busy = {}; ui.tab = 'heute'; ui.d = 0;
+  lockMode = 'unlock'; renderLock();
+}
+
+// ---------------- Backup ----------------
+async function backup(withAudio) {
+  await saving;
+  const box = await idb.get('kv', 'state');
+  const out = { format: 'bullet-journal-backup', v: 1, created: new Date().toISOString(), salt: b64(META.salt), iter: META.iter, check: { iv: b64(META.check.iv), ct: b64(META.check.ct) }, state: { iv: b64(box.iv), ct: b64(box.ct) }, audio: [] };
+  if (withAudio) for (const k of await idb.keys('audio')) { const a = await idb.get('audio', k); out.audio.push({ id: k, iv: b64(a.iv), ct: b64(a.ct), mime: a.mime }); }
+  download(`bullet-journal-backup-${ymd(today())}.json`, JSON.stringify(out), 'application/json');
+  toast('Backup erstellt. Bewahre die Datei sicher auf.');
+}
+async function importBackup(pw) {
+  const b = importBox;
+  const salt = ub64(b.salt), key = await derive(pw, salt, b.iter || ITER);
+  const check = { iv: ub64(b.check.iv), ct: ub64(b.check.ct) };
+  await unseal(check, key); // wirft bei falschem Passwort
+  const st = { iv: ub64(b.state.iv), ct: ub64(b.state.ct) };
+  const data = await unsealJSON(st, key);
+  await idb.clear('audio');
+  for (const a of b.audio || []) await idb.set('audio', a.id, { iv: ub64(a.iv), ct: ub64(a.ct), mime: a.mime });
+  META = { salt, iter: b.iter || ITER, check };
+  await idb.set('kv', 'meta', META); await idb.set('kv', 'state', st);
+  KEY = key; S = norm(data); importBox = null;
+}
+
+// ---------------- Ereignisse ----------------
+document.addEventListener('click', async ev => {
+  const b = ev.target.closest('[data-a]'); if (!b || b.tagName === 'SELECT') return;
+  const a = b.dataset.a, D = b.dataset;
+  if (a === 'lockback') { lockMode = META ? 'unlock' : 'create'; lockErr = ''; importBox = null; return renderLock(); }
+  if (!KEY) return;
+  if (b.type === 'checkbox' || b.type === 'radio') return; // handled on change
+  if (a !== 'wipe') ui.sure = null;
+  const E = id => S.entries.find(x => x.id === id), G = id => S.goals.find(x => x.id === id);
+  switch (a) {
+    case 'tab': ui.tab = D.t; ui.edit = null; window.scrollTo(0, 0); render(); if (D.t === 'set') AI.gpuInfo().then(render); break;
+    case 'lock': lock(); break;
+    case 'undo': if (undo.length) { S = JSON.parse(undo.pop()); save(); render(); toast('Rückgängig gemacht'); } break;
+    case 'day': ui.d = D.v === '0' ? 0 : Math.min(0, ui.d + +D.v); render(); break;
+    case 'rec': startRec('entry'); break;
+    case 'trec': startRec('talk:' + D.id); break;
+    case 'chk': mut(() => { const m = S.checks[D.r] || (S.checks[D.r] = {}); if (m[D.d]) delete m[D.d]; else m[D.d] = 1; }); break;
+    case 'cchk': mut(() => { const c = S.challenges.find(x => x.id === D.c); if (c) { if (c.done[D.d]) delete c.done[D.d]; else c.done[D.d] = 1; } }); break;
+    case 'lt': ui.lt = D.v; render(); $('#logtxt')?.focus(); break;
+    case 'ltog': mut(() => { const it = S.log[D.d]?.items.find(x => x.id === D.i); if (it && it.t !== 'note') it.done = it.done ? false : true; }); break;
+    case 'ldel': mut(() => { const L = S.log[D.d]; if (L) L.items = L.items.filter(x => x.id !== D.i); }); break;
+    case 'lmig': mut(() => { const L = S.log[D.d], it = L?.items.find(x => x.id === D.i); if (!it) return; it.done = 'mig'; const nk = ymd(addD(pd(D.d), 1)); const N = S.log[nk] || (S.log[nk] = { items: [], mood: 0 }); N.items.push({ id: uid(), t: 'task', text: it.text, done: false }); }); toast('Auf morgen verschoben'); break;
+    case 'mood': mut(() => { const k = ymd(addD(today(), ui.d)); const L = S.log[k] || (S.log[k] = { items: [], mood: 0 }); L.mood = L.mood === +D.v ? 0 : +D.v; }); break;
+    case 'play': play(D.id); break;
+    case 'stt': if (!S.set.ai) { ui.tab = 'set'; render(); toast('Richte zuerst die lokale KI ein.'); } else runSTT(D.id); break;
+    case 'sum': runSum(D.id); break;
+    case 'talk': if (ui.talk === D.id) { ui.talk = null; render(); } else { ui.talk = D.id; render(); const e = E(D.id); if (e && !e.chat.length) talkStep(D.id); } break;
+    case 'ins': runInsight(D.id); break;
+    case 'speak': { const e = E(D.id); speak(e.sum ? 'Zusammenfassung. ' + e.sum : e.text); break; }
+    case 'edit': ui.edit = D.id; render(); $('#edtxt')?.focus(); break;
+    case 'editx': ui.edit = null; render(); break;
+    case 'edel': mut(() => { S.entries = S.entries.filter(x => x.id !== D.id); }); idb.del('audio', D.id).catch(() => {}); toast('Eintrag gelöscht'); break;
+    case 't2g': { const e = E(D.id), t = e?.tasks?.[+D.i]; if (t) { mut(() => S.goals.push({ id: uid(), scope: 'w', period: curPeriod('w', 0), text: t, status: 'open' })); toast('Als Wochenziel gespeichert'); } break; }
+    case 't2l': { const e = E(D.id), t = e?.tasks?.[+D.i]; if (t) { mut(() => { const k = ymd(today()); const L = S.log[k] || (S.log[k] = { items: [], mood: 0 }); L.items.push({ id: uid(), t: 'task', text: t, done: false }); }); toast('Im Daily Log von heute'); } break; }
+    case 'gotoGoals': ui.tab = 'ziele'; ui.gs = D.s; ui.go = +(D.o || 0); window.scrollTo(0, 0); render(); break;
+    case 'gs': ui.gs = D.v; ui.go = 0; render(); break;
+    case 'go': ui.go = D.v === '0' ? 0 : ui.go + +D.v; render(); break;
+    case 'gtog': mut(() => { const g = G(D.id); if (g) g.status = g.status === 'done' ? 'open' : g.status === 'open' ? 'done' : g.status; }); break;
+    case 'gdrop': mut(() => { const g = G(D.id); if (g) g.status = g.status === 'drop' ? 'open' : 'drop'; }); break;
+    case 'gdel': mut(() => { S.goals = S.goals.filter(x => x.id !== D.id); }); break;
+    case 'gmig': mut(() => { const g = G(D.id); if (!g) return; g.status = 'mig'; S.goals.push({ id: uid(), scope: g.scope, period: shiftP(g.scope, g.period, 1), text: g.text, status: 'open' }); }); toast('Verschoben'); break;
+    case 'gmigall': mut(() => { const tgt = shiftP(D.s, D.p, 1); for (const g of S.goals.filter(x => x.scope === D.s && x.period === D.p && x.status === 'open')) { g.status = 'mig'; S.goals.push({ id: uid(), scope: g.scope, period: tgt, text: g.text, status: 'open' }); } }); toast('Offene Ziele übernommen'); break;
+    case 'gcal': ui.cal = ui.cal === D.id ? null : D.id; render(); break;
+    case 'ts': ui.ts = D.v; ui.to = 0; render(); break;
+    case 'to': ui.to = Math.min(0, ui.to + +D.v); render(); break;
+    case 'ymon': ui.ts = 'm'; ui.to = (+D.y - today().getFullYear()) * 12 + (+D.m - today().getMonth()); render(); break;
+    case 'rted': ui.rtedit = D.id; render(); $('#rte-n')?.focus(); break;
+    case 'rtx': ui.rtedit = null; render(); break;
+    case 'rdel': mut(() => { S.routines = S.routines.filter(x => x.id !== D.id); delete S.checks[D.id]; ui.rtedit = null; }); toast('Routine gelöscht — Rückgängig oben möglich'); break;
+    case 'rtq': mut(() => S.routines.push({ id: uid(), name: D.v, target: 7 })); break;
+    case 'rcal': { const r = S.routines.find(x => x.id === D.id); if (!r) break; const tm = $('#rte-h')?.value || r.time || '08:00'; const [h, m] = tm.split(':').map(Number); const st = today(); st.setHours(h, m);
+      download(`Routine ${fileSafe(r.name)}.ics`, ics({ title: r.name, desc: 'Routine aus deinem Bullet Journal', start: st, mins: 15, rrule: r.target === 7 ? 'FREQ=DAILY' : `FREQ=WEEKLY;BYDAY=${BYDAY[r.target]}` }), 'text/calendar'); toast('Termin-Datei geladen — öffne sie, um sie in deinen Kalender zu übernehmen.'); break; }
+    case 'cdel': mut(() => { S.challenges = S.challenges.filter(x => x.id !== D.id); }); toast('Challenge gelöscht — Rückgängig oben möglich'); break;
+    case 'ccal': { const c = S.challenges.find(x => x.id === D.id); if (!c) break; const st = pd(c.start); st.setHours(8, 0);
+      download(`Challenge ${fileSafe(c.name)}.ics`, ics({ title: c.name, desc: `Challenge: ${c.days} Tage`, start: st, mins: 15, rrule: `FREQ=DAILY;COUNT=${c.days}` }), 'text/calendar'); toast('Termin-Datei geladen.'); break; }
+    case 'aiload': S.set.ai = true; save(); render();
+      AI.loadSTT(S.set.stt).catch(() => {});
+      AI.gpuInfo().then(g => g.ok && AI.loadLLM(S.set.model).catch(() => {}));
+      break;
+    case 'aidel': await AI.deleteModels(); S.set.ai = false; save(); render(); toast('Modelle gelöscht'); break;
+    case 'bak': backup(D.v === '1'); break;
+    case 'wipe': if (ui.sure !== 'wipe') { ui.sure = 'wipe'; render(); break; }
+      await idb.clear('kv'); await idb.clear('audio'); META = null; KEY = null; S = null; lockMode = 'create'; renderLock(); break;
+  }
+});
+document.addEventListener('change', ev => {
+  const t = ev.target;
+  if (t.id === 'impfile' && t.files?.[0]) {
+    t.files[0].text().then(txt => { const b = JSON.parse(txt); if (b.format !== 'bullet-journal-backup') throw 0; importBox = b; lockMode = 'import'; lockErr = META ? 'Achtung: Das Einspielen ersetzt das Tagebuch auf diesem Gerät.' : ''; renderLock(); })
+      .catch(() => { lockErr = 'Diese Datei ist kein gültiges Backup.'; renderLock(); });
+    return;
+  }
+  if (!KEY) return;
+  const a = t.dataset.a;
+  if (a === 'setmodel') { S.set.model = t.value; save(); render(); }
+  else if (a === 'setstt') { S.set.stt = t.value; save(); render(); }
+  else if (a === 'setauto') { S.set[t.dataset.k] = t.checked; save(); }
+  else if (a === 'voice') { S.set.voice = t.value; save(); }
+});
+document.addEventListener('input', ev => {
+  if (!KEY) return;
+  const t = ev.target;
+  if (t.id === 'draft') { S.draft = t.value; save(); }
+  else if (t.id === 'q') { ui.q = t.value; const l = $('#elist'); if (l) l.innerHTML = entryList(); }
+});
+document.addEventListener('submit', async ev => {
+  const f = ev.target.closest('form[data-f]'); if (!f) return;
+  ev.preventDefault();
+  const k = f.dataset.f, v = id => ($('#' + id)?.value || '').trim();
+  if (k === 'create') {
+    const p1 = $('#p1').value, p2 = $('#p2').value;
+    if (p1.length < 8) { lockErr = 'Mindestens 8 Zeichen.'; return renderLock(); }
+    if (p1 !== p2) { lockErr = 'Die Passwörter stimmen nicht überein.'; return renderLock(); }
+    lockBusy = true; lockErr = ''; renderLock();
+    const salt = crypto.getRandomValues(new Uint8Array(16));
+    KEY = await derive(p1, salt, ITER);
+    META = { salt, iter: ITER, check: await seal(enc.encode('bujo-ok')) };
+    await idb.set('kv', 'meta', META);
+    S = blank(); await idb.set('kv', 'state', await sealJSON(S));
+    return enter();
+  }
+  if (k === 'unlock') {
+    const pw = $('#pu').value; lockBusy = true; lockErr = ''; renderLock();
+    try {
+      const key = await derive(pw, META.salt, META.iter || ITER);
+      await unseal(META.check, key);
+      KEY = key;
+      const st = await idb.get('kv', 'state');
+      S = norm(st ? await unsealJSON(st) : null);
+      return enter();
+    } catch { KEY = null; lockBusy = false; lockErr = 'Falsches Passwort.'; return renderLock(); }
+  }
+  if (k === 'import') {
+    const pw = $('#pi').value; lockBusy = true; renderLock();
+    try { await importBackup(pw); toast('Backup eingespielt'); return enter(); }
+    catch { lockBusy = false; lockErr = 'Falsches Passwort oder beschädigtes Backup.'; return renderLock(); }
+  }
+  if (!KEY) return;
+  if (k === 'entry') {
+    const t = v('draft'); if (!t) return;
+    const e = { id: uid(), date: ymd(addD(today(), ui.d)), ts: Date.now(), text: t, audio: false, chat: [] };
+    mut(() => { S.entries.push(e); S.draft = ''; });
+    if (S.set.ai && S.set.autoSum && AI.st.gpu?.ok !== false) runSum(e.id);
+  } else if (k === 'log') {
+    const t = v('logtxt'); if (!t) return;
+    mut(() => { const key = ymd(addD(today(), ui.d)); const L = S.log[key] || (S.log[key] = { items: [], mood: 0 }); L.items.push({ id: uid(), t: ui.lt, text: t, done: false }); });
+    $('#logtxt')?.focus();
+  } else if (k === 'edit') {
+    const e = S.entries.find(x => x.id === f.dataset.id); const t = $('#edtxt').value.trim();
+    mut(() => { if (e) { e.text = t; } ui.edit = null; });
+  } else if (k === 'talk') {
+    const e = S.entries.find(x => x.id === f.dataset.id); const t = v('talkin'); if (!e || !t || ui.busy[e.id]) return;
+    mut(() => e.chat.push({ role: 'user', content: t }));
+    talkStep(e.id);
+  } else if (k === 'goal') {
+    const t = v('g-' + f.dataset.s); if (!t) return;
+    mut(() => S.goals.push({ id: uid(), scope: f.dataset.s, period: f.dataset.p, text: t, status: 'open' }));
+    $('#g-' + f.dataset.s)?.focus();
+  } else if (k === 'gcal') {
+    const g = S.goals.find(x => x.id === f.dataset.id); if (!g) return;
+    const d = v('gc-d'), tm = v('gc-t') || '18:00'; if (!d) return;
+    const st = pd(d); const [h, m] = tm.split(':').map(Number); st.setHours(h, m);
+    download(`Ziel ${fileSafe(g.text)}.ics`, ics({ title: `Ziel-Check: ${g.text}`, desc: `${SNAME[g.scope].slice(0, -1)} (${pLabel(g.scope, g.period)}) aus deinem Bullet Journal. Erreicht?`, start: st, mins: 15, alarm: 0 }), 'text/calendar');
+    ui.cal = null; render(); toast('Termin-Datei geladen — öffne sie, um sie in deinen Kalender zu übernehmen.');
+  } else if (k === 'rt') {
+    const n = v('rt-n'); if (!n) return;
+    mut(() => S.routines.push({ id: uid(), name: n, target: +$('#rt-t').value }));
+  } else if (k === 'rte') {
+    const r = S.routines.find(x => x.id === f.dataset.id); const n = v('rte-n'); if (!r || !n) return;
+    mut(() => { r.name = n; r.target = +$('#rte-t').value; r.time = v('rte-h'); ui.rtedit = null; });
+  } else if (k === 'ch') {
+    const n = v('ch-n'); if (!n) return;
+    mut(() => S.challenges.push({ id: uid(), name: n, days: +$('#ch-d').value, start: v('ch-s') || ymd(today()), why: v('ch-w'), done: {} }));
+  } else if (k === 'pw') {
+    const o = $('#pw-old').value, n = $('#pw-new').value;
+    if (n.length < 8) return toast('Neues Passwort: mindestens 8 Zeichen.');
+    try { const kOld = await derive(o, META.salt, META.iter || ITER); await unseal(META.check, kOld); } catch { return toast('Aktuelles Passwort stimmt nicht.'); }
+    setStatus('Verschlüssele neu …');
+    const salt = crypto.getRandomValues(new Uint8Array(16)), nk = await derive(n, salt, ITER);
+    const re = [];
+    for (const id of await idb.keys('audio')) { const b = await idb.get('audio', id); const r = await seal(await unseal(b), nk); r.mime = b.mime; re.push([id, r]); }
+    const newMeta = { salt, iter: ITER, check: await seal(enc.encode('bujo-ok'), nk) };
+    const st = await sealJSON(S, nk);
+    for (const [id, r] of re) await idb.set('audio', id, r);
+    await idb.set('kv', 'state', st); await idb.set('kv', 'meta', newMeta);
+    META = newMeta; KEY = nk; render(); toast('Passwort geändert');
+  }
+});
+
+AI.on(() => { if (KEY && (ui.tab === 'set')) renderSoft(); });
+
+// Automatisch sperren, wenn die App länger im Hintergrund war
+let hiddenAt = 0;
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) { hiddenAt = Date.now(); if (rec) stopRec(); }
+  else if (KEY && hiddenAt && Date.now() - hiddenAt > 5 * 60e3) lock();
+});
+
+// ---------------- Start ----------------
+(async () => {
+  if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});
+  try { META = await idb.get('kv', 'meta'); } catch (e) { app.innerHTML = '<p class="boot">Dieser Browser erlaubt keinen lokalen Speicher (privates Fenster?).</p>'; return; }
+  lockMode = META ? 'unlock' : 'create';
+  renderLock();
+})();
