@@ -58,9 +58,58 @@ const idb = (() => {
 let KEY = null;
 const b64 = buf => { const u = buf instanceof Uint8Array ? buf : new Uint8Array(buf); let s = ''; for (let i = 0; i < u.length; i += 0x8000) s += String.fromCharCode.apply(null, u.subarray(i, i + 0x8000)); return btoa(s); };
 const ub64 = s => Uint8Array.from(atob(s), c => c.charCodeAt(0));
-async function derive(pw, salt, iter) {
-  const k = await crypto.subtle.importKey('raw', enc.encode(pw), 'PBKDF2', false, ['deriveKey']);
-  return crypto.subtle.deriveKey({ name: 'PBKDF2', salt, iterations: iter, hash: 'SHA-256' }, k, { name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
+async function deriveRaw(pw, salt, iter) {
+  const k = await crypto.subtle.importKey('raw', enc.encode(pw), 'PBKDF2', false, ['deriveBits']);
+  return crypto.subtle.deriveBits({ name: 'PBKDF2', salt, iterations: iter, hash: 'SHA-256' }, k, 256);
+}
+const rawKey = raw => crypto.subtle.importKey('raw', raw, { name: 'AES-GCM' }, false, ['encrypt', 'decrypt']);
+const derive = async (pw, salt, iter) => rawKey(await deriveRaw(pw, salt, iter));
+
+// ---------------- Face ID / Fingerabdruck (Passkey mit PRF) ----------------
+// Mit PRF liefert der Passkey ein Geheimnis, mit dem der Tagebuch-Schlüssel verschlüsselt abgelegt wird.
+// Ohne Biometrie kommt niemand an diesen Schlüssel.
+const PRF_SALT = new TextEncoder().encode('bullet-journal-prf-v1-salt-000000');
+const hasWebAuthn = !!(window.PublicKeyCredential && navigator.credentials?.create);
+async function bioAvailable() { try { return hasWebAuthn && await PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable(); } catch { return false; } }
+const BIO_NAME = /iPhone|iPad|Mac/.test(navigator.userAgent) ? 'Face ID / Touch ID' : 'Fingerabdruck / Gesichtserkennung';
+async function bioAssert(id, prf) {
+  const a = await navigator.credentials.get({ publicKey: { challenge: crypto.getRandomValues(new Uint8Array(32)), rpId: location.hostname, allowCredentials: [{ type: 'public-key', id }], userVerification: 'required', timeout: 60000, extensions: prf ? { prf: { eval: { first: PRF_SALT } } } : {} } });
+  return a.getClientExtensionResults?.().prf?.results?.first || null;
+}
+async function bioEnable(pw) {
+  const raw = await deriveRaw(pw, META.salt, META.iter || ITER);
+  await unseal(META.check, await rawKey(raw)); // prüft das Passwort
+  const cred = await navigator.credentials.create({ publicKey: {
+    challenge: crypto.getRandomValues(new Uint8Array(32)),
+    rp: { name: 'Bullet Journal', id: location.hostname },
+    user: { id: crypto.getRandomValues(new Uint8Array(16)), name: META.user || 'journal', displayName: META.user || 'Bullet Journal' },
+    pubKeyCredParams: [{ type: 'public-key', alg: -7 }, { type: 'public-key', alg: -257 }],
+    authenticatorSelection: { authenticatorAttachment: 'platform', residentKey: 'preferred', userVerification: 'required' },
+    timeout: 60000, extensions: { prf: { eval: { first: PRF_SALT } } } } });
+  const id = new Uint8Array(cred.rawId);
+  let out = cred.getClientExtensionResults?.().prf?.results?.first || null;
+  if (!out && cred.getClientExtensionResults?.().prf?.enabled !== false) { try { out = await bioAssert(id, true); } catch {} }
+  if (out) {
+    const wk = await rawKey(out instanceof ArrayBuffer ? out : out.buffer);
+    const box = await seal(raw, wk);
+    await idb.set('kv', 'bio', { id, mode: 'prf', iv: box.iv, ct: box.ct });
+  } else {
+    // Gerät kann kein PRF: Biometrie sichert den gespeicherten Sitzungsschlüssel ab
+    await idb.set('kv', 'bio', { id, mode: 'gate' });
+    await idb.set('kv', 'session', KEY);
+  }
+}
+async function bioUnlock() {
+  const b = await idb.get('kv', 'bio'); if (!b) throw new Error('nicht eingerichtet');
+  const out = await bioAssert(b.id, b.mode === 'prf');
+  let key;
+  if (b.mode === 'prf') {
+    if (!out) throw new Error('kein Schlüssel');
+    const raw = await unseal({ iv: b.iv, ct: b.ct }, await rawKey(out instanceof ArrayBuffer ? out : out.buffer));
+    key = await rawKey(raw);
+  } else { key = await idb.get('kv', 'session'); if (!key) throw new Error('Bitte einmal mit Passwort anmelden.'); }
+  await unseal(META.check, key);
+  KEY = key; const st = await idb.get('kv', 'state'); S = norm(st ? await unsealJSON(st) : null);
 }
 async function seal(bytes, key = KEY) { const iv = crypto.getRandomValues(new Uint8Array(12)); return { iv, ct: await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, bytes) }; }
 const unseal = (b, key = KEY) => crypto.subtle.decrypt({ name: 'AES-GCM', iv: b.iv }, key, b.ct);
@@ -70,7 +119,7 @@ const ITER = 400000;
 
 // ---------------- Zustand ----------------
 let S = null, META = null;
-const ui = { tab: 'heute', d: 0, gs: 'w', go: 0, ts: 'w', to: 0, lt: 'task', q: '', edit: null, talk: null, cal: null, rtedit: null, sure: null, busy: {}, rec: null, play: null, dlg: null };
+const ui = { live: {}, tab: 'heute', d: 0, gs: 'w', go: 0, ts: 'w', to: 0, lt: 'task', q: '', edit: null, talk: null, cal: null, rtedit: null, sure: null, busy: {}, rec: null, play: null, dlg: null };
 const blank = () => ({ v: 1, routines: [], checks: {}, goals: [], challenges: [], log: {}, entries: [], set: { ai: false, model: 'std', stt: 'base', autoStt: true, autoSum: true, voice: '' }, draft: '' });
 function norm(s) {
   const b = blank(); s = s && typeof s === 'object' ? s : {};
@@ -142,6 +191,42 @@ function download(name, data, type) {
   setTimeout(() => URL.revokeObjectURL(url), 4000);
 }
 const fileSafe = s => String(s).replace(/[^\p{L}\p{N} ._-]+/gu, '').trim().slice(0, 40) || 'Termin';
+// ---- Datum/Uhrzeit aus gesprochenem Text (Deutsch) ----
+const WD = { sonntag: 0, montag: 1, dienstag: 2, mittwoch: 3, donnerstag: 4, freitag: 5, samstag: 6, sonnabend: 6 };
+const MN = { januar: 0, jan: 0, februar: 1, feb: 1, märz: 2, maerz: 2, april: 3, apr: 3, mai: 4, juni: 5, jun: 5, juli: 6, jul: 6, august: 7, aug: 7, september: 8, sept: 8, sep: 8, oktober: 9, okt: 9, november: 10, nov: 10, dezember: 11, dez: 11 };
+const NUMW = { eins: 1, ein: 1, zwei: 2, drei: 3, vier: 4, fünf: 5, sechs: 6, sieben: 7, acht: 8, neun: 9, zehn: 10, elf: 11, zwölf: 12 };
+function parseWhen(txt, base) {
+  const t = ' ' + String(txt).toLowerCase().replace(/\s+/g, ' ') + ' ';
+  const b = new Date(base || Date.now()); b.setHours(0, 0, 0, 0);
+  let day = null, time = null, m;
+  // Datum: 23.12.(2026)  |  23. Dezember (2026)
+  if ((m = t.match(/[^\d](\d{1,2})\.\s?(\d{1,2})\.(\d{2,4})?(?!\d)/)) && +m[2] >= 1 && +m[2] <= 12) {
+    let y = m[3] ? +m[3] : b.getFullYear(); if (y < 100) y += 2000;
+    day = new Date(y, +m[2] - 1, +m[1]); if (!m[3] && day < b) day.setFullYear(y + 1);
+  } else if ((m = t.match(new RegExp('[^\\d](\\d{1,2})\\.?\\s+(' + Object.keys(MN).join('|') + ')\\b\\.?(\\s+(\\d{4}))?')))) {
+    const y = m[4] ? +m[4] : b.getFullYear(); day = new Date(y, MN[m[2]], +m[1]); if (!m[4] && day < b) day.setFullYear(y + 1);
+  } else if ((m = t.match(/(nächsten|nächste|nächster|kommenden|kommende|kommender|diesen|diese|dieser|am|ab)?\s?(montag|dienstag|mittwoch|donnerstag|freitag|samstag|sonnabend|sonntag)/))) {
+    const wd = WD[m[2]];
+    if (/^(nächst|kommend)/.test(m[1] || '')) day = addD(addD(monday(b), 7), (wd + 6) % 7);
+    else day = addD(b, (wd - b.getDay() + 7) % 7);
+  } else if (/ übermorgen /.test(t)) day = addD(b, 2);
+  else if (/ heute (früh|morgen|abend|mittag|nachmittag)/.test(t) || / heute /.test(t)) day = b;
+  else if (/ morgen /.test(t)) day = addD(b, 1);
+  // Uhrzeit: 15:30 | 15.30 Uhr | 15 Uhr | um 15 | halb drei
+  if ((m = t.match(/(\d{1,2}):(\d{2})/))) time = [+m[1], +m[2]];
+  else if ((m = t.match(/(\d{1,2})(?:\.(\d{2}))?\s?uhr/))) time = [+m[1], +(m[2] || 0)];
+  else if ((m = t.match(/ um (\d{1,2})(?![\d.])/))) time = [+m[1], 0];
+  else if ((m = t.match(/ halb (\w+)/)) && (NUMW[m[1]] || +m[1])) time = [(NUMW[m[1]] || +m[1]) - 1, 30];
+  else if ((m = t.match(/ um (eins|zwei|drei|vier|fünf|sechs|sieben|acht|neun|zehn|elf|zwölf)\b/))) time = [NUMW[m[1]], 0];
+  if (time) {
+    if (time[0] > 23 || time[1] > 59) time = null;
+    else if (time[0] < 8 && / (nachmittag|abend|abends|nachmittags)/.test(t)) time[0] += 12;
+  }
+  if (!day && !time) return null;
+  const d = new Date(day || b); if (time) d.setHours(time[0], time[1]); else d.setHours(9, 0);
+  return { d, hasTime: !!time };
+}
+const whenLabel = w => fD(w.d, { weekday: 'short', day: 'numeric', month: 'numeric' }) + (w.hasTime ? ', ' + pad(w.d.getHours()) + ':' + pad(w.d.getMinutes()) + ' Uhr' : '');
 const BYDAY = { 1: 'MO', 2: 'MO,TH', 3: 'MO,WE,FR', 4: 'MO,TU,TH,SA', 5: 'MO,TU,WE,TH,FR', 6: 'MO,TU,WE,TH,FR,SA' };
 
 // ---------------- Audio ----------------
@@ -175,6 +260,13 @@ async function startRec(target) {
     ui.rec = target; render();
   } catch (e) { toast('Mikrofon nicht verfügbar: ' + (e.message || e.name)); }
 }
+// Einmal tippen: Aufnahme starten / beenden. Doppelt tippen während der Aufnahme: beenden und Dialog mit Rückfragen öffnen.
+let tapT = 0;
+function micTap(target) {
+  if (!rec) return startRec(target);
+  if (tapT) { clearTimeout(tapT); tapT = 0; rec.dialog = true; return stopRec(); }
+  tapT = setTimeout(() => { tapT = 0; stopRec(); }, 380);
+}
 function tickRec() { const el = $('#rect'); if (el && rec) el.textContent = 'Aufnahme läuft · ' + mmss((Date.now() - rec.t0) / 1000); }
 function stopRec() { if (rec && rec.mr.state !== 'inactive') rec.mr.stop(); }
 async function finishRec(r) {
@@ -188,15 +280,20 @@ async function finishRec(r) {
     const e = { id: uid(), date: ymd(addD(today(), ui.d)), ts: Date.now(), text: '', audio: true, dur, chat: [] };
     await storeAudio(e.id, blob);
     mut(() => S.entries.push(e));
-    if (S.set.ai && S.set.autoStt) runSTT(e.id, blob);
+    if (S.set.ai && S.set.autoStt) runSTT(e.id, blob, { dialog: r.dialog });
+    else if (r.dialog) toast('Für den Dialog bitte zuerst die lokale KI einrichten.');
   } else {
     render();
     if (!S.set.ai) return toast('Für Sprache im Dialog bitte zuerst die lokale KI einrichten.');
     const id = r.target.slice(5);
     ui.busy[id] = 'Wandle Sprache in Text um …'; renderSoft();
-    try { const pcm = await AI.toPCM(blob); await AI.loadSTT(S.set.stt); const t = await AI.transcribe(pcm); const box = $('#talkin'); if (box) { box.value = (box.value ? box.value + ' ' : '') + t; box.focus(); } }
+    let t = '';
+    try { const pcm = await AI.toPCM(blob); await AI.loadSTT(S.set.stt); t = await AI.transcribe(pcm); }
     catch (e) { toast('Spracherkennung: ' + e.message); }
-    delete ui.busy[id]; renderSoft();
+    delete ui.busy[id];
+    const e = S.entries.find(x => x.id === id), box = $('#talkin'), prev = box?.value.trim() || '';
+    if (e && t) { mut(() => e.chat.push({ role: 'user', content: (prev ? prev + ' ' : '') + t })); talkStep(id); }
+    else renderSoft();
   }
 }
 
@@ -214,9 +311,19 @@ Antworte immer auf Deutsch und duze mich. /no_think`;
 
 async function ensureLLM() {
   if (!S.set.ai) { ui.tab = 'set'; render(); toast('Richte zuerst die lokale KI ein.'); throw new Error('KI nicht eingerichtet'); }
-  return AI.loadLLM(S.set.model);
+  return startLLM();
 }
-async function runSTT(id, blob) {
+// Merkt sich, ob das Laden des Modells die App abstürzen ließ (zu wenig Arbeitsspeicher)
+const TRY = 'bujo.llmTry';
+function startLLM() {
+  try { localStorage.setItem(TRY, S.set.model); } catch {}
+  const p = AI.loadLLM(S.set.model);
+  p.then(() => { try { localStorage.removeItem(TRY); } catch {} }, () => { try { localStorage.removeItem(TRY); } catch {} });
+  return p;
+}
+let crashed = null;
+try { crashed = localStorage.getItem(TRY); localStorage.removeItem(TRY); } catch {}
+async function runSTT(id, blob, opts = {}) {
   const e = S.entries.find(x => x.id === id); if (!e) return;
   ui.busy[id] = 'Wandle Sprache in Text um …'; renderSoft();
   try {
@@ -226,7 +333,8 @@ async function runSTT(id, blob) {
     const t = await AI.transcribe(pcm);
     delete ui.busy[id];
     mut(() => { e.text = t || e.text; });
-    if (t && S.set.autoSum) runSum(id);
+    if (t && S.set.autoSum) await runSum(id);
+    if (t && opts.dialog) { ui.talk = id; render(); await talkStep(id); document.getElementById('e-' + id)?.querySelector('.talk')?.scrollIntoView({ behavior: 'smooth', block: 'center' }); }
   } catch (err) { delete ui.busy[id]; renderSoft(); toast('Spracherkennung: ' + err.message); }
 }
 async function runSum(id) {
@@ -239,19 +347,33 @@ async function runSum(id) {
 """
 ${e.text.slice(0, 6000)}
 """
-Antworte genau in diesem Format und erfinde nichts dazu:
-ZUSAMMENFASSUNG: 2 bis 4 Sätze in Ich-Form
+Antworte genau in diesem Format, auf Deutsch, und erfinde nichts dazu:
+KERNPUNKTE:
+- 3 bis 6 kurze Stichpunkte in Ich-Form: was ich erzählt habe und was mich beschäftigt
 THEMEN: bis zu 4 Stichworte, mit Komma getrennt
 VORHABEN:
-- konkrete Vorhaben oder Aufgaben, die ich erwähnt habe (oder "- keine")` }], { max: 400, temp: 0.3 });
-    const sm = out.match(/ZUSAMMENFASSUNG:\s*([\s\S]*?)(?=\n\s*THEMEN:|\n\s*VORHABEN:|$)/i);
-    const th = out.match(/THEMEN:\s*(.*)/i);
-    const vh = out.split(/VORHABEN:/i)[1] || '';
-    delete ui.busy[id];
+- konkrete Vorhaben, die ich selbst erwähnt habe, als kurze To-dos. Wenn ich einen Tag, ein Datum oder eine Uhrzeit dazu genannt habe, übernimm sie wörtlich (z. B. "Samstag um 15 Uhr Papa anrufen") (oder "- keine")
+NÄCHSTE SCHRITTE:
+- 1 bis 3 Vorschläge, wie ich weitermachen könnte: klein, konkret, freundlich, in Du-Form` }], { max: 500, temp: 0.3, onText: t => { ui.live[id] = t; const el = $('#live-' + id); if (el) el.textContent = t; } });
+    const sec = name => { const m = out.match(new RegExp(name + ':?\\s*([\\s\\S]*?)(?=\\n\\s*(KERNPUNKTE|THEMEN|VORHABEN|NÄCHSTE SCHRITTE|NAECHSTE SCHRITTE)\\s*:|$)', 'i')); return m ? m[1] : ''; };
+    const lines = t => t.split('\n').map(x => x.replace(/^\s*[-•*\d.)]+\s*/, '').trim()).filter(x => x && !/^keine\.?$/i.test(x));
+    const pts = lines(sec('KERNPUNKTE')), th = sec('THEMEN').split('\n')[0];
+    delete ui.busy[id]; delete ui.live[id];
     mut(() => {
-      e.sum = (sm ? sm[1] : out).trim();
-      e.topics = th ? th[1].split(/[,;]/).map(s => s.trim().replace(/^[-•*]\s*/, '')).filter(Boolean).slice(0, 4) : [];
-      e.tasks = vh.split('\n').map(s => s.replace(/^\s*[-•*\d.)]+\s*/, '').trim()).filter(s => s && !/^keine\.?$/i.test(s)).slice(0, 6);
+      e.points = pts.length ? pts.slice(0, 6) : lines(out).slice(0, 6);
+      e.sum = e.points.join(' ');
+      e.topics = th.split(/[,;]/).map(x => x.trim().replace(/^[-•*]\s*/, '')).filter(Boolean).slice(0, 4);
+      e.tasks = lines(sec('VORHABEN')).slice(0, 5);
+      e.next = lines(sec('N(?:Ä|AE)CHSTE SCHRITTE')).slice(0, 3);
+      if (!e.logged) {
+        e.logged = {};
+        e.tasks.forEach((t, i) => {
+          const w = parseWhen(t, new Date(e.ts)), k = ymd(w && w.d >= today() ? w.d : pd(e.date));
+          const L = S.log[k] || (S.log[k] = { items: [], mood: 0 });
+          L.items.push({ id: uid(), t: w?.hasTime ? 'event' : 'task', text: t, done: false });
+          e.logged[i] = k;
+        });
+      }
     });
   } catch (err) { delete ui.busy[id]; renderSoft(); if (err.message !== 'KI nicht eingerichtet') toast('KI: ' + err.message); }
 }
@@ -260,7 +382,7 @@ function talkMsgs(e) {
 """
 ${(e.text || '').slice(0, 3500)}
 """
-Lass uns das systemisch durchgehen. Spiegle kurz, was du verstehst, und stell mir eine erste Frage.`;
+Lass uns das systemisch durchgehen. Spiegle in ein, zwei Sätzen, was du verstehst, und stell mir eine oder zwei Rückfragen, die mir helfen, das besser zu verstehen.`;
   return [{ role: 'system', content: SYS_TALK }, { role: 'user', content: intro }, ...e.chat.slice(-12)];
 }
 async function talkStep(id) {
@@ -323,7 +445,7 @@ function shell() {
   <span class="st" id="st" aria-live="polite">Verschlüsselt gespeichert</span>
   <button class="icon" data-a="undo" title="Rückgängig" aria-label="Rückgängig" ${undo.length ? '' : 'disabled'}><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M9 14L4 9l5-5"/><path d="M4 9h10a6 6 0 0 1 0 12h-3"/></svg></button>
   <button class="icon" data-a="tab" data-t="set" title="Privat & KI" aria-label="Einstellungen: Privat und KI" ${ui.tab === 'set' ? 'aria-current="page"' : ''}>${ICON.gear}</button>
-  <button class="icon" data-a="lock" title="Sperren" aria-label="Tagebuch sperren">${ICON.lock}</button></div></header>
+  <button class="icon" data-a="lock" title="Abmelden" aria-label="Abmelden und sperren">${ICON.lock}</button></div></header>
   <main class="wrap">${view}</main>
   <nav class="bottom" aria-label="Bereiche"><div class="tabs">${tabs}</div></nav>`;
 }
@@ -333,6 +455,7 @@ function vHeute() {
   const day = addD(today(), ui.d), key = ymd(day);
   const L = S.log[key] || { items: [], mood: 0 };
   const ents = S.entries.filter(e => e.date === key).sort((a, b) => b.ts - a.ts);
+  const latest = ents[0], rest = ents.slice(1);
   const active = S.routines;
   const ch = S.challenges.filter(c => key >= c.start && key <= ymd(addD(pd(c.start), c.days - 1)));
   const wk = curPeriod('w', 0), wg = S.goals.filter(g => g.scope === 'w' && g.period === ymd(monday(day)));
@@ -346,14 +469,16 @@ function vHeute() {
         ${!isT ? '<button class="ghost" data-a="day" data-v="0">Zu heute</button>' : ''}</div>
       ${canRec ? `<div class="recbox"><button class="mic ${ui.rec === 'entry' ? 'on' : ''}" data-a="rec" aria-label="${ui.rec === 'entry' ? 'Aufnahme beenden' : 'Sprachnotiz aufnehmen'}">${ui.rec === 'entry' ? ICON.stop : ICON.mic}</button>
         <div><p class="rect" id="rect">${ui.rec === 'entry' ? 'Aufnahme läuft …' : 'Tippen und frei sprechen'}</p>
-        <p class="muted small">${S.set.ai ? 'Wird lokal in Text umgewandelt' + (S.set.autoSum ? ' und zusammengefasst.' : '.') : 'Die Aufnahme bleibt verschlüsselt auf dem Gerät.'}</p></div></div>` : '<p class="muted">Sprachaufnahme wird von diesem Browser nicht unterstützt — schreib oder nutze die Diktiertaste deiner Tastatur.</p>'}
+        <p class="muted small">${S.set.ai ? 'Nochmal tippen beendet. Doppelt tippen beendet und öffnet Rückfragen. Danach wird automatisch zusammengefasst.' : 'Die Aufnahme bleibt verschlüsselt auf dem Gerät.'}</p></div></div>` : '<p class="muted">Sprachaufnahme wird von diesem Browser nicht unterstützt — schreib oder nutze die Diktiertaste deiner Tastatur.</p>'}
+      ${!S.set.ai ? '<div class="note">Damit jede Aufnahme automatisch zusammengefasst wird, richte einmal die lokale KI ein. <button class="ghost" data-a="tab" data-t="set">Einrichten</button></div>' : ''}
+      <details class="wr" ${S.draft ? 'open' : ''}><summary>Stattdessen schreiben</summary>
+      <form data-f="entry" class="write"><textarea id="draft" aria-label="Eintrag schreiben" placeholder="Was beschäftigt dich heute?">${esc(S.draft)}</textarea>
+      <div class="row"><button class="btn">Eintragen</button></div></form></details>
     </div>
-    <form data-f="entry" class="write"><label for="draft">Oder schreiben</label>
-      <textarea id="draft" placeholder="Was beschäftigt dich heute? (Die Diktiertaste deiner Tastatur geht auch)">${esc(S.draft)}</textarea>
-      <div class="row"><button class="btn">Eintragen</button></div></form>
+    ${latest ? `<div class="latest">${entryCard(latest)}</div>` : ''}
   </section>
   <div class="cols"><div>
-    <section class="sec"><h2>Einträge</h2>${ents.length ? ents.map(entryCard).join('') : '<p class="empty">Noch nichts für diesen Tag. Sprich einfach los.</p>'}</section>
+    ${rest.length ? `<section class="sec"><h2>Frühere Einträge</h2>${rest.map(entryCard).join('')}</section>` : ''}
     <section class="sec"><h2>Daily Log</h2>
       <ul class="bl">${L.items.map(it => logItem(it, key)).join('') || '<li class="muted small" style="border:0">Kurze Stichpunkte: Aufgaben, Termine, Notizen.</li>'}</ul>
       <form data-f="log" class="addf" style="flex-wrap:wrap"><div class="types" role="group" aria-label="Art">${[['task', '•', 'Aufgabe'], ['event', '○', 'Termin'], ['note', '–', 'Notiz']].map(([k, g, l]) => `<button type="button" data-a="lt" data-v="${k}" aria-pressed="${ui.lt === k}" title="${l}" aria-label="${l}">${g}</button>`).join('')}</div>
@@ -398,8 +523,10 @@ function entryCard(e) {
     ${ui.tab === 'buch' ? `<span class="muted small">${fD(pd(e.date), { weekday: 'short', day: 'numeric', month: 'short' })}</span>` : ''}
     ${e.audio ? `<button class="ghost" data-a="play" data-id="${e.id}">${ui.play === e.id ? '■ Stopp' : '▶ Anhören'} (${mmss(e.dur || 0)})</button>` : ''}
     ${busy ? `<span class="chip busy">${esc(busy)}</span>` : ''}</header>
-    ${e.sum ? `<div class="sum"><b>Zusammenfassung</b><p>${esc(e.sum)}</p>${(e.topics || []).map(t => `<span class="chip">${esc(t)}</span> `).join('')}
-      ${e.tasks?.length ? `<ul class="tasks">${e.tasks.map((t, i) => `<li><span>• ${esc(t)}</span><button class="ghost" data-a="t2g" data-id="${e.id}" data-i="${i}" data-s="w">+ Wochenziel</button><button class="ghost" data-a="t2l" data-id="${e.id}" data-i="${i}">+ Daily Log</button></li>`).join('')}</ul>` : ''}</div>` : ''}
+    ${busy === 'Fasse zusammen …' ? `<div class="sum"><b>Zusammenfassung entsteht …</b><p class="txt muted" id="live-${e.id}">${esc(ui.live[e.id] || '')}</p></div>` : ''}
+    ${e.sum ? `<div class="sum"><b>Zusammenfassung</b>${e.points?.length ? `<ul class="pts">${e.points.map(x => `<li>${esc(x)}</li>`).join('')}</ul>` : `<p>${esc(e.sum)}</p>`}${(e.topics || []).map(t => `<span class="chip">${esc(t)}</span> `).join('')}
+      ${e.tasks?.length ? `<p class="lbl">Deine Vorhaben</p><ul class="tasks">${e.tasks.map((t, i) => taskRow(e, t, i, 'tasks')).join('')}</ul>` : ''}</div>
+      ${e.next?.length ? `<div class="nxt"><b>So könntest du weitermachen</b><ul class="tasks">${e.next.map((t, i) => taskRow(e, t, i, 'next')).join('')}</ul></div>` : ''}` : ''}
     ${editing ? `<form data-f="edit" data-id="${e.id}" class="write"><textarea id="edtxt" rows="6">${esc(e.text)}</textarea><div class="row"><button type="button" class="ghost" data-a="editx">Abbrechen</button><button class="btn">Speichern</button></div></form>`
       : e.text ? (e.sum ? `<details><summary>Volltext</summary><p class="txt">${esc(e.text)}</p></details>` : `<p class="txt">${esc(e.text)}</p>`) : (busy ? '' : '<p class="muted small">Noch kein Text zu dieser Aufnahme.</p>')}
     ${e.insight ? `<div class="ins"><b>Erkenntnisse aus dem Dialog</b><p class="txt">${esc(e.insight)}</p></div>` : ''}
@@ -412,12 +539,22 @@ function entryCard(e) {
       <button class="ghost" data-a="edel" data-id="${e.id}">Löschen</button>
     </div>${ui.talk === e.id ? talkPanel(e) : ''}</article>`;
 }
+function taskRow(e, t, i, k) {
+  const w = parseWhen(t, new Date(e.ts)), cid = `${e.id}:${k}:${i}`, logged = k === 'tasks' && e.logged?.[i];
+  return `<li><span>${k === 'next' ? '→' : '•'} ${esc(t)}${logged ? `<span class="m">✓ im Daily Log ${logged === ymd(today()) ? 'von heute' : 'am ' + fD(pd(logged), { weekday: 'short', day: 'numeric', month: 'numeric' })}</span>` : ''}</span>
+  ${w ? `<button class="ghost cal" data-a="tcal" data-c="${cid}">${ICON.today} ${whenLabel(w)}</button>` : ''}
+  <button class="ghost" data-a="t2g" data-id="${e.id}" data-i="${i}" data-k="${k}">+ Wochenziel</button>${logged ? '' : `<button class="ghost" data-a="t2l" data-id="${e.id}" data-i="${i}" data-k="${k}">+ Daily Log</button>`}
+  ${ui.tcal === cid && w ? `<form data-f="tcal" data-id="${e.id}" data-i="${i}" data-k="${k}" class="calf" style="width:100%;padding-left:0"><span class="small" style="width:100%"><b>Kalendereintrag anlegen?</b> Prüf kurz Titel, Tag und Uhrzeit.</span>
+    <input type="text" id="tc-n" value="${esc(t)}" aria-label="Titel" style="flex-basis:100%"><input type="date" id="tc-d" value="${ymd(w.d)}" aria-label="Datum"><input type="time" id="tc-t" value="${pad(w.d.getHours())}:${pad(w.d.getMinutes())}" aria-label="Uhrzeit">
+    <select id="tc-a" aria-label="Erinnerung"><option value="0">Erinnerung zur Startzeit</option><option value="15" selected>15 Min vorher</option><option value="60">1 Std vorher</option><option value="1440">1 Tag vorher</option></select>
+    <button class="btn hi">Ja, eintragen</button><button type="button" class="ghost" data-a="tcalx">Nein</button></form>` : ''}</li>`;
+}
 function talkPanel(e) {
   const busy = ui.busy[e.id];
   return `<div class="talk"><p class="muted small">Systemischer Dialog · läuft lokal auf deinem Gerät</p>
   <ol class="msgs">${e.chat.map(m => `<li class="${m.role}">${esc(m.content)}</li>`).join('')}${busy === 'Denkt nach …' ? `<li class="assistant" id="stream">${esc(ui.stream || '…')}</li>` : ''}</ol>
   <form data-f="talk" data-id="${e.id}" class="write"><textarea id="talkin" rows="3" placeholder="Deine Antwort …"></textarea>
-  <div class="row">${canRec ? `<button type="button" class="ghost" data-a="trec" data-id="${e.id}">${ui.rec === 'talk:' + e.id ? '■ Stopp' : 'Sprechen'}</button>` : ''}<span class="grow"></span>
+  <div class="row">${canRec ? `<button type="button" class="btn ${ui.rec === 'talk:' + e.id ? 'warn' : 'hi'}" data-a="trec" data-id="${e.id}">${ui.rec === 'talk:' + e.id ? '■ Fertig' : 'Antwort sprechen'}</button>` : ''}<span class="grow"></span>
   ${e.chat.length > 1 ? `<button type="button" class="ghost" data-a="ins" data-id="${e.id}" ${busy ? 'disabled' : ''}>Erkenntnisse festhalten</button>` : ''}
   <button class="btn" ${busy ? 'disabled' : ''}>Senden</button></div></form></div>`;
 }
@@ -430,7 +567,7 @@ function vBuch() {
 }
 function entryList() {
   const q = ui.q.trim().toLowerCase();
-  const list = S.entries.filter(e => !q || [e.text, e.sum, e.insight, ...(e.topics || [])].join(' ').toLowerCase().includes(q)).sort((a, b) => b.ts - a.ts);
+  const list = S.entries.filter(e => !q || [e.text, e.sum, e.insight, ...(e.topics || []), ...(e.next || [])].join(' ').toLowerCase().includes(q)).sort((a, b) => b.ts - a.ts);
   if (!list.length) return `<p class="empty">${q ? 'Nichts gefunden.' : 'Noch keine Einträge. Auf „Heute“ kannst du loslegen.'}</p>`;
   return list.map(entryCard).join('');
 }
@@ -535,7 +672,14 @@ function vChall() {
 function vSet() {
   const a = AI.st, g = a.gpu;
   const pct = x => Math.round((x || 0) * 100);
-  return `<section class="sec"><h2>Privatsphäre</h2>
+  return `<section class="sec"><h2>Anmeldung</h2>
+  <p>Angemeldet als <b>${esc(META.user || '–')}</b>.</p>
+  ${ui.bio ? `<p><b>${BIO_NAME} ist aktiv.</b> Beim Öffnen der App meldest du dich damit an.</p><button class="ghost" data-a="biooff">${BIO_NAME} ausschalten</button>`
+    : ui.bioAv ? `<p>Mit ${BIO_NAME} anmelden statt mit Passwort. Einmal kurz mit deinem Passwort bestätigen:</p>
+      <form data-f="bioon" class="addf"><input type="password" id="bio-pw" placeholder="Passwort" autocomplete="current-password"><button class="btn hi">Aktivieren</button></form>`
+    : '<p class="muted">Dieses Gerät oder dieser Browser bietet keine Anmeldung per Fingerabdruck oder Gesicht. Du bleibst trotzdem angemeldet, wenn du das beim Anmelden ausgewählt hast.</p>'}
+  </section>
+  <section class="sec"><h2>Privatsphäre</h2>
   <ul class="priv">
     <li>Alle Einträge, Aufnahmen und Ziele liegen <b>verschlüsselt (AES-256)</b> nur auf diesem Gerät. Ohne dein Passwort kann sie niemand lesen — auch nicht das Betriebssystem, Backups oder ein Anbieter.</li>
     <li>Die App schickt <b>keine Daten ins Internet</b>. Eine Sicherheitsregel im Code erlaubt nur das einmalige Herunterladen der KI-Modelle (von Hugging Face und GitHub). Dabei wird nichts von dir gesendet.</li>
@@ -545,6 +689,7 @@ function vSet() {
   </ul></section>
   <section class="sec"><h2>Lokale KI</h2>
   ${g === null ? '<p class="muted">Prüfe Gerät …</p>' : g.ok ? `<p>Dein Gerät unterstützt WebGPU${g.f16 ? '' : ' (ohne f16, Modelle sind etwas größer)'}.</p>` : '<div class="note err">Dieser Browser bietet kein WebGPU. Spracherkennung funktioniert trotzdem, Zusammenfassung und Dialog nicht. Am besten: aktuelles Chrome auf Android oder Safari ab iOS 26.</div>'}
+  ${crashed ? `<div class="note err">Beim letzten Laden des Modells „${esc(AI.MODELS[crashed]?.label || crashed)}“ ist die App neu gestartet — dafür reicht der Arbeitsspeicher deines Handys vermutlich nicht. Nimm ein kleineres Modell${crashed === 'light' ? ' oder nutze nur die Spracherkennung' : ' (z. B. „Leicht“)'}.</div>` : ''}
   <h3>Sprachmodell für Zusammenfassung & Dialog</h3>
   ${Object.entries(AI.MODELS).map(([k, m]) => `<label class="opt"><input type="radio" name="model" value="${k}" data-a="setmodel" ${S.set.model === k ? 'checked' : ''}><span><b>${m.label} · ${m.size}</b><span class="muted small">${m.hint}</span></span></label>`).join('')}
   <h3>Spracherkennung (Whisper)</h3>
@@ -577,41 +722,71 @@ function renderLock() {
   const t = lockMode;
   app.innerHTML = `<div class="lock"><div class="lockcard">
   <h1>Bullet Journal</h1>
-  ${t === 'create' ? `<p>Dein privates Tagebuch. Wähle ein Passwort — damit wird alles auf diesem Gerät verschlüsselt.</p>
-    <form data-f="create"><div><label for="p1">Passwort (mind. 8 Zeichen)</label><input type="password" id="p1" autocomplete="new-password" required minlength="8"></div>
-    <div><label for="p2">Passwort wiederholen</label><input type="password" id="p2" autocomplete="new-password" required></div>
-    <p class="small muted">Es gibt keine Wiederherstellung. Merk dir das Passwort gut.</p>
+  ${t === 'create' ? `<p>Dein privates Tagebuch. Leg einen Benutzer an — mit dem Passwort wird alles auf diesem Gerät verschlüsselt.</p>
+    <form data-f="create" method="post" action="#" autocomplete="on"><div><label for="un">Benutzername</label><input type="text" id="un" name="username" autocomplete="username" autocapitalize="none" spellcheck="false" required value="${esc(lockUser)}"></div>
+    <div><label for="p1">Passwort (mind. 8 Zeichen)</label><input type="password" id="p1" name="password" autocomplete="new-password" required minlength="8"></div>
+    <div><label for="p2">Passwort wiederholen</label><input type="password" id="p2" name="password2" autocomplete="new-password" required></div>
+    ${rememberBox()}
+    <p class="small muted">Es gibt keine Wiederherstellung. Lass das Passwort von deinem Handy speichern, wenn es fragt.</p>
     <button class="btn" ${lockBusy ? 'disabled' : ''}>${lockBusy ? 'Verschlüssele …' : 'Tagebuch anlegen'}</button></form>`
   : t === 'import' ? `<p>Backup gefunden. Gib das Passwort ein, mit dem es erstellt wurde.</p>
     <form data-f="import"><div><label for="pi">Passwort des Backups</label><input type="password" id="pi" autocomplete="current-password" required></div>
     <button class="btn" ${lockBusy ? 'disabled' : ''}>${lockBusy ? 'Entschlüssele …' : 'Backup einspielen'}</button><button type="button" class="ghost" data-a="lockback">Abbrechen</button></form>`
-  : `<p>Gesperrt. Deine Einträge sind verschlüsselt.</p>
-    <form data-f="unlock"><div><label for="pu">Passwort</label><input type="password" id="pu" autocomplete="current-password" required autofocus></div>
-    <button class="btn" ${lockBusy ? 'disabled' : ''}>${lockBusy ? 'Entsperre …' : 'Entsperren'}</button></form>`}
+  : t === 'bio' ? `<p>Hallo${META?.user ? ' ' + esc(META.user) : ''}. Deine Einträge sind verschlüsselt.</p>
+    <div class="row" style="margin-top:16px"><button class="btn hi" data-a="bio" ${lockBusy ? 'disabled' : ''} style="width:100%;min-height:56px;font-size:18px">${lockBusy ? 'Warte auf ' + BIO_NAME + ' …' : 'Mit ' + BIO_NAME + ' anmelden'}</button>
+    <button class="ghost" data-a="pwlogin">Mit Passwort anmelden</button></div>`
+  : `<p>Melde dich an. Deine Einträge sind verschlüsselt.</p>
+    <form data-f="unlock" method="post" action="#" autocomplete="on"><div><label for="un">Benutzername</label><input type="text" id="un" name="username" autocomplete="username" autocapitalize="none" spellcheck="false" required value="${esc(lockUser || META?.user || '')}"></div>
+    <div><label for="pu">Passwort</label><input type="password" id="pu" name="password" autocomplete="current-password" required></div>
+    ${rememberBox()}
+    <button class="btn" ${lockBusy ? 'disabled' : ''}>${lockBusy ? 'Melde an …' : 'Anmelden'}</button></form>`}
   ${lockErr ? `<div class="note err" role="alert">${esc(lockErr)}</div>` : ''}
   <p class="small muted" style="margin-top:16px">${t !== 'import' ? '<label class="ghost" style="display:inline-flex;align-items:center;font-weight:600;cursor:pointer">Backup einspielen<input type="file" id="impfile" accept=".json,application/json" class="sr"></label>' : ''}</p>
   </div></div>`;
-  setTimeout(() => $('#pu,#p1,#pi')?.focus(), 30);
+  setTimeout(() => { const u = $('#un'); (u && !u.value ? u : $('#pu,#p1,#pi'))?.focus(); }, 30);
+}
+let lockUser = '', remember = true;
+const rememberBox = () => `<label class="opt" style="margin:0"><input type="checkbox" id="remember" ${remember ? 'checked' : ''}><span><b>Auf diesem Gerät angemeldet bleiben</b><span class="muted small">Du musst dich nicht jedes Mal neu anmelden. Abmelden geht oben über das Schloss.</span></span></label>`;
+// Passwort im Passwortmanager des Handys speichern (Chrome/Android: Google Passwortmanager; iPhone: Schlüsselbund über das Formular)
+async function storeCred(user, pw) {
+  try { if (window.PasswordCredential && navigator.credentials?.store) await navigator.credentials.store(new PasswordCredential({ id: user, password: pw, name: user })); } catch {}
+}
+async function keepSession(on) {
+  try { if (on) await idb.set('kv', 'session', KEY); else await idb.del('kv', 'session'); } catch {}
 }
 async function enter() {
   lockErr = ''; lockBusy = false;
   try { navigator.storage?.persist?.(); } catch {}
+  idb.get('kv', 'bio').then(b => { ui.bio = !!b; return bioAvailable(); }).then(v => { ui.bioAv = v; if (ui.tab === 'set') renderSoft(); }).catch(() => {});
   AI.gpuInfo().then(() => ui.tab === 'set' && renderSoft());
+  if (crashed && S.set.model === crashed) { ui.tab = 'set'; }
   render();
+  if (crashed && S.set.model === crashed) toast('Das KI-Modell war zu groß für dein Handy. Wähl ein kleineres.');
   if (S.set.ai && S.set.autoStt && canRec) AI.loadSTT(S.set.stt).catch(() => {});
+  // Sprachmodell im Hintergrund vorladen, damit die Zusammenfassung direkt nach der Aufnahme kommt
+  if (S.set.ai && S.set.autoSum && !crashed) setTimeout(() => AI.gpuInfo().then(g => g.ok && KEY && startLLM().catch(() => {})), 1500);
+  if (location.hostname === 'localhost') window.__t = { get S() { return S; }, render, mut };
+}
+async function doBio() {
+  lockBusy = true; lockErr = ''; renderLock();
+  try { await bioUnlock(); return enter(); }
+  catch (e) { KEY = null; S = null; lockBusy = false; lockErr = e?.name === 'NotAllowedError' ? '' : (e.message || 'Anmeldung fehlgeschlagen.'); renderLock(); }
 }
 function lock() {
   stopRec(); if (player) { player.a.pause(); player = null; }
   try { speechSynthesis.cancel(); } catch {}
   KEY = null; S = null; undo.length = 0; ui.talk = ui.edit = null; ui.busy = {}; ui.tab = 'heute'; ui.d = 0;
-  lockMode = 'unlock'; renderLock();
+  idb.get('kv', 'bio').then(b => {
+    if (!b || b.mode !== 'gate') keepSession(false);
+    lockMode = b ? 'bio' : 'unlock'; renderLock();
+  }).catch(() => { lockMode = 'unlock'; renderLock(); });
 }
 
 // ---------------- Backup ----------------
 async function backup(withAudio) {
   await saving;
   const box = await idb.get('kv', 'state');
-  const out = { format: 'bullet-journal-backup', v: 1, created: new Date().toISOString(), salt: b64(META.salt), iter: META.iter, check: { iv: b64(META.check.iv), ct: b64(META.check.ct) }, state: { iv: b64(box.iv), ct: b64(box.ct) }, audio: [] };
+  const out = { format: 'bullet-journal-backup', v: 1, user: META.user || '', created: new Date().toISOString(), salt: b64(META.salt), iter: META.iter, check: { iv: b64(META.check.iv), ct: b64(META.check.ct) }, state: { iv: b64(box.iv), ct: b64(box.ct) }, audio: [] };
   if (withAudio) for (const k of await idb.keys('audio')) { const a = await idb.get('audio', k); out.audio.push({ id: k, iv: b64(a.iv), ct: b64(a.ct), mime: a.mime }); }
   download(`bullet-journal-backup-${ymd(today())}.json`, JSON.stringify(out), 'application/json');
   toast('Backup erstellt. Bewahre die Datei sicher auf.');
@@ -625,7 +800,7 @@ async function importBackup(pw) {
   const data = await unsealJSON(st, key);
   await idb.clear('audio');
   for (const a of b.audio || []) await idb.set('audio', a.id, { iv: ub64(a.iv), ct: ub64(a.ct), mime: a.mime });
-  META = { salt, iter: b.iter || ITER, check };
+  META = { salt, iter: b.iter || ITER, check, user: b.user || META?.user || lockUser || '' };
   await idb.set('kv', 'meta', META); await idb.set('kv', 'state', st);
   KEY = key; S = norm(data); importBox = null;
 }
@@ -634,6 +809,8 @@ async function importBackup(pw) {
 document.addEventListener('click', async ev => {
   const b = ev.target.closest('[data-a]'); if (!b || b.tagName === 'SELECT') return;
   const a = b.dataset.a, D = b.dataset;
+  if (a === 'pwlogin') { lockMode = 'unlock'; lockErr = ''; return renderLock(); }
+  if (a === 'bio' && !KEY) { doBio(); return; }
   if (a === 'lockback') { lockMode = META ? 'unlock' : 'create'; lockErr = ''; importBox = null; return renderLock(); }
   if (!KEY) return;
   if (b.type === 'checkbox' || b.type === 'radio') return; // handled on change
@@ -644,8 +821,8 @@ document.addEventListener('click', async ev => {
     case 'lock': lock(); break;
     case 'undo': if (undo.length) { S = JSON.parse(undo.pop()); save(); render(); toast('Rückgängig gemacht'); } break;
     case 'day': ui.d = D.v === '0' ? 0 : Math.min(0, ui.d + +D.v); render(); break;
-    case 'rec': startRec('entry'); break;
-    case 'trec': startRec('talk:' + D.id); break;
+    case 'rec': micTap('entry'); break;
+    case 'trec': micTap('talk:' + D.id); break;
     case 'chk': mut(() => { const m = S.checks[D.r] || (S.checks[D.r] = {}); if (m[D.d]) delete m[D.d]; else m[D.d] = 1; }); break;
     case 'cchk': mut(() => { const c = S.challenges.find(x => x.id === D.c); if (c) { if (c.done[D.d]) delete c.done[D.d]; else c.done[D.d] = 1; } }); break;
     case 'lt': ui.lt = D.v; render(); $('#logtxt')?.focus(); break;
@@ -662,8 +839,10 @@ document.addEventListener('click', async ev => {
     case 'edit': ui.edit = D.id; render(); $('#edtxt')?.focus(); break;
     case 'editx': ui.edit = null; render(); break;
     case 'edel': mut(() => { S.entries = S.entries.filter(x => x.id !== D.id); }); idb.del('audio', D.id).catch(() => {}); toast('Eintrag gelöscht'); break;
-    case 't2g': { const e = E(D.id), t = e?.tasks?.[+D.i]; if (t) { mut(() => S.goals.push({ id: uid(), scope: 'w', period: curPeriod('w', 0), text: t, status: 'open' })); toast('Als Wochenziel gespeichert'); } break; }
-    case 't2l': { const e = E(D.id), t = e?.tasks?.[+D.i]; if (t) { mut(() => { const k = ymd(today()); const L = S.log[k] || (S.log[k] = { items: [], mood: 0 }); L.items.push({ id: uid(), t: 'task', text: t, done: false }); }); toast('Im Daily Log von heute'); } break; }
+    case 't2g': { const e = E(D.id), t = e?.[D.k || 'tasks']?.[+D.i]; if (t) { mut(() => S.goals.push({ id: uid(), scope: 'w', period: curPeriod('w', 0), text: t, status: 'open' })); toast('Als Wochenziel gespeichert'); } break; }
+    case 't2l': { const e = E(D.id), t = e?.[D.k || 'tasks']?.[+D.i]; if (t) { mut(() => { const k = ymd(today()); const L = S.log[k] || (S.log[k] = { items: [], mood: 0 }); L.items.push({ id: uid(), t: 'task', text: t, done: false }); }); toast('Im Daily Log von heute'); } break; }
+    case 'tcal': ui.tcal = ui.tcal === D.c ? null : D.c; render(); break;
+    case 'tcalx': ui.tcal = null; render(); break;
     case 'gotoGoals': ui.tab = 'ziele'; ui.gs = D.s; ui.go = +(D.o || 0); window.scrollTo(0, 0); render(); break;
     case 'gs': ui.gs = D.v; ui.go = 0; render(); break;
     case 'go': ui.go = D.v === '0' ? 0 : ui.go + +D.v; render(); break;
@@ -687,8 +866,9 @@ document.addEventListener('click', async ev => {
       download(`Challenge ${fileSafe(c.name)}.ics`, ics({ title: c.name, desc: `Challenge: ${c.days} Tage`, start: st, mins: 15, rrule: `FREQ=DAILY;COUNT=${c.days}` }), 'text/calendar'); toast('Termin-Datei geladen.'); break; }
     case 'aiload': S.set.ai = true; save(); render();
       AI.loadSTT(S.set.stt).catch(() => {});
-      AI.gpuInfo().then(g => g.ok && AI.loadLLM(S.set.model).catch(() => {}));
+      AI.gpuInfo().then(g => g.ok && startLLM());
       break;
+    case 'biooff': await idb.del('kv', 'bio'); if (remember) await keepSession(true); ui.bio = false; render(); toast(BIO_NAME + ' ausgeschaltet'); break;
     case 'aidel': await AI.deleteModels(); S.set.ai = false; save(); render(); toast('Modelle gelöscht'); break;
     case 'bak': backup(D.v === '1'); break;
     case 'wipe': if (ui.sure !== 'wipe') { ui.sure = 'wipe'; render(); break; }
@@ -720,31 +900,39 @@ document.addEventListener('submit', async ev => {
   ev.preventDefault();
   const k = f.dataset.f, v = id => ($('#' + id)?.value || '').trim();
   if (k === 'create') {
-    const p1 = $('#p1').value, p2 = $('#p2').value;
+    const user = v('un'), p1 = $('#p1').value, p2 = $('#p2').value; lockUser = user; remember = $('#remember')?.checked ?? true;
+    if (!user) { lockErr = 'Bitte einen Benutzernamen eingeben.'; return renderLock(); }
     if (p1.length < 8) { lockErr = 'Mindestens 8 Zeichen.'; return renderLock(); }
     if (p1 !== p2) { lockErr = 'Die Passwörter stimmen nicht überein.'; return renderLock(); }
     lockBusy = true; lockErr = ''; renderLock();
     const salt = crypto.getRandomValues(new Uint8Array(16));
     KEY = await derive(p1, salt, ITER);
-    META = { salt, iter: ITER, check: await seal(enc.encode('bujo-ok')) };
+    META = { salt, iter: ITER, check: await seal(enc.encode('bujo-ok')), user };
     await idb.set('kv', 'meta', META);
-    S = blank(); await idb.set('kv', 'state', await sealJSON(S));
+    S = blank(); if (/iPhone|iPad|iPod/.test(navigator.userAgent)) S.set.model = 'light';
+    await idb.set('kv', 'state', await sealJSON(S));
+    await keepSession(remember); storeCred(user, p1);
     return enter();
   }
   if (k === 'unlock') {
-    const pw = $('#pu').value; lockBusy = true; lockErr = ''; renderLock();
+    const user = v('un'), pw = $('#pu').value; lockUser = user; remember = $('#remember')?.checked ?? true;
+    if (META.user && user.toLowerCase() !== META.user.toLowerCase()) { lockErr = 'Benutzername oder Passwort stimmt nicht.'; return renderLock(); }
+    lockBusy = true; lockErr = ''; renderLock();
     try {
       const key = await derive(pw, META.salt, META.iter || ITER);
       await unseal(META.check, key);
       KEY = key;
       const st = await idb.get('kv', 'state');
       S = norm(st ? await unsealJSON(st) : null);
+      if (!META.user) { META.user = user; await idb.set('kv', 'meta', META); }
+      const bb = await idb.get('kv', 'bio').catch(() => null);
+      await keepSession(remember || bb?.mode === 'gate'); storeCred(user, pw);
       return enter();
-    } catch { KEY = null; lockBusy = false; lockErr = 'Falsches Passwort.'; return renderLock(); }
+    } catch { KEY = null; lockBusy = false; lockErr = 'Benutzername oder Passwort stimmt nicht.'; return renderLock(); }
   }
   if (k === 'import') {
     const pw = $('#pi').value; lockBusy = true; renderLock();
-    try { await importBackup(pw); toast('Backup eingespielt'); return enter(); }
+    try { await importBackup(pw); await idb.del('kv', 'bio'); await keepSession(true); toast('Backup eingespielt'); return enter(); }
     catch { lockBusy = false; lockErr = 'Falsches Passwort oder beschädigtes Backup.'; return renderLock(); }
   }
   if (!KEY) return;
@@ -783,6 +971,15 @@ document.addEventListener('submit', async ev => {
   } else if (k === 'ch') {
     const n = v('ch-n'); if (!n) return;
     mut(() => S.challenges.push({ id: uid(), name: n, days: +$('#ch-d').value, start: v('ch-s') || ymd(today()), why: v('ch-w'), done: {} }));
+  } else if (k === 'tcal') {
+    const d = v('tc-d'), tm = v('tc-t') || '09:00', title = v('tc-n'); if (!d || !title) return;
+    const st = pd(d); const [h, mi] = tm.split(':').map(Number); st.setHours(h, mi);
+    download(`${fileSafe(title)}.ics`, ics({ title, desc: 'Aus deinem Bullet Journal', start: st, mins: 30, alarm: +$('#tc-a').value }), 'text/calendar');
+    ui.tcal = null; render(); toast('Öffne die Termin-Datei, dann übernimmt dein Kalender den Termin.');
+  } else if (k === 'bioon') {
+    const pw = $('#bio-pw').value; if (!pw) return;
+    try { await bioEnable(pw); ui.bio = true; render(); toast(BIO_NAME + ' ist eingerichtet'); }
+    catch (e) { toast(e?.name === 'OperationError' ? 'Passwort stimmt nicht.' : e?.name === 'NotAllowedError' ? 'Abgebrochen.' : 'Einrichten fehlgeschlagen: ' + (e.message || e.name)); }
   } else if (k === 'pw') {
     const o = $('#pw-old').value, n = $('#pw-new').value;
     if (n.length < 8) return toast('Neues Passwort: mindestens 8 Zeichen.');
@@ -795,7 +992,9 @@ document.addEventListener('submit', async ev => {
     const st = await sealJSON(S, nk);
     for (const [id, r] of re) await idb.set('audio', id, r);
     await idb.set('kv', 'state', st); await idb.set('kv', 'meta', newMeta);
-    META = newMeta; KEY = nk; render(); toast('Passwort geändert');
+    newMeta.user = META.user; await idb.set('kv', 'meta', newMeta); await idb.del('kv', 'bio'); ui.bio = false;
+    META = newMeta; KEY = nk; if (await idb.get('kv', 'session')) await keepSession(true);
+    storeCred(META.user || '', n); render(); toast('Passwort geändert');
   }
 });
 
@@ -805,13 +1004,21 @@ AI.on(() => { if (KEY && (ui.tab === 'set')) renderSoft(); });
 let hiddenAt = 0;
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) { hiddenAt = Date.now(); if (rec) stopRec(); }
-  else if (KEY && hiddenAt && Date.now() - hiddenAt > 5 * 60e3) lock();
+  else if (KEY && hiddenAt && Date.now() - hiddenAt > 5 * 60e3) idb.get('kv', 'bio').then(b => { if (b || !remember) lock(); }).catch(() => {});
 });
 
 // ---------------- Start ----------------
 (async () => {
-  if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});
+  if ('serviceWorker' in navigator && location.protocol === 'https:') { navigator.serviceWorker.register('sw.js').catch(() => {}); const had = !!navigator.serviceWorker.controller; navigator.serviceWorker.addEventListener('controllerchange', () => { if (had && !rec) location.reload(); }); }
   try { META = await idb.get('kv', 'meta'); } catch (e) { app.innerHTML = '<p class="boot">Dieser Browser erlaubt keinen lokalen Speicher (privates Fenster?).</p>'; return; }
   lockMode = META ? 'unlock' : 'create';
+  if (META) {
+    const b = await idb.get('kv', 'bio').catch(() => null);
+    if (b) { lockMode = 'bio'; renderLock(); doBio(); return; }
+    try {
+      const k = await idb.get('kv', 'session');
+      if (k) { await unseal(META.check, k); KEY = k; const st = await idb.get('kv', 'state'); S = norm(st ? await unsealJSON(st) : null); remember = true; return enter(); }
+    } catch { KEY = null; S = null; }
+  }
   renderLock();
 })();
