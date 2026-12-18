@@ -276,3 +276,15 @@ input[type=text],input[type=password],input[type=search],input[type=date],input[
 .lockcard{background:var(--bg);box-shadow:none;border:0}
 main.narrow:first-child{padding-top:calc(28px + env(safe-area-inset-top))}
 .pts li::before{content:"–";font-family:var(--sans);font-size:18px;top:4px;font-weight:700}
+/* Mobil: kein Pull-to-refresh, keine Doppeltipp-Verzögerung */
+html,body{overscroll-behavior-y:contain}
+button,a,summary,label{touch-action:manipulation;-webkit-tap-highlight-color:transparent}
+.mic{-webkit-user-select:none;user-select:none;-webkit-touch-callout:none}
+.aibar{margin:4px 0 16px;font-size:14px;color:var(--mute)}
+.aibar .prog{margin-top:6px}
+.mini-e .acts{align-items:center}
+.more summary{font-size:14px;color:var(--mute);list-style:none;padding:6px 8px;text-decoration:underline dotted;text-underline-offset:4px;font-weight:600}
+.more summary::-webkit-details-marker{display:none}
+.more[open]{flex-basis:100%}
+.navp h2{font-size:28px;background:none;padding:0;margin:0}
+.seg{margin-right:6px}

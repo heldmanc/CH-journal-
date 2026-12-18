@@ -120,11 +120,18 @@ const ITER = 400000;
 // ---------------- Zustand ----------------
 let S = null, META = null;
 const ui = { live: {}, tab: 'heute', d: 0, gs: 'w', go: 0, ts: 'w', to: 0, lt: 'task', q: '', edit: null, talk: null, cal: null, rtedit: null, sure: null, busy: {}, rec: null, play: null, dlg: null };
-const blank = () => ({ v: 1, todos: [], routines: [], checks: {}, goals: [], challenges: [], log: {}, entries: [], set: { ai: false, model: 'std', stt: 'base', autoStt: true, autoSum: true, voice: '' }, draft: '' });
+const blank = () => ({ v: 1, todos: [], routines: [], checks: {}, goals: [], challenges: [], log: {}, entries: [], set: { ai: true, model: defaultModel(), stt: 'base', autoStt: true, autoSum: true, voice: '', v2: true }, draft: '' });
+// Modell passend zum Gerät: Handys mit wenig Arbeitsspeicher bekommen das kleine Modell
+function defaultModel() {
+  const mobile = /Android|iPhone|iPad|iPod/i.test(navigator.userAgent), mem = navigator.deviceMemory || 4;
+  return !mobile ? 'std' : mem >= 8 ? 'std' : 'light';
+}
 function norm(s) {
   const b = blank(); s = s && typeof s === 'object' ? s : {};
   for (const k in b) if (s[k] == null) s[k] = b[k];
-  s.set = { ...b.set, ...s.set };
+  const old = s.set || {};
+  s.set = { ...b.set, ...old };
+  if (!old.v2) { s.set.v2 = true; s.set.ai = true; s.set.autoStt = true; s.set.autoSum = true; s.set.model = old.model === 'big' ? 'std' : defaultModel(); }
   return s;
 }
 let saveT = 0, saving = Promise.resolve();
@@ -250,8 +257,13 @@ async function play(id) {
 // ---------------- Aufnahme ----------------
 const canRec = !!(navigator.mediaDevices?.getUserMedia && window.MediaRecorder);
 let rec = null;
+let recStarting = false;
 async function startRec(target) {
   if (rec) return stopRec();
+  if (recStarting) return;
+  recStarting = true; ui.rec = 'starting:' + target; renderSoft();
+  // Spracherkennung schon während der Aufnahme vorbereiten
+  if (S.set.ai && S.set.autoStt && !safeMode) setTimeout(() => AI.loadSTT(S.set.stt).catch(() => {}), 1500);
   try {
     const stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } });
     const mime = ['audio/webm;codecs=opus', 'audio/mp4', 'audio/webm', 'audio/ogg;codecs=opus'].find(m => MediaRecorder.isTypeSupported?.(m)) || '';
@@ -261,13 +273,17 @@ async function startRec(target) {
     rec = { mr, stream, chunks, t0: Date.now(), target, timer: setInterval(tickRec, 500) };
     mr.onstop = () => finishRec(rec);
     mr.start(1000);
-    ui.rec = target; render();
-  } catch (e) { toast('Mikrofon nicht verfügbar: ' + (e.message || e.name)); }
+    recStarting = false; ui.rec = target; render();
+  } catch (e) {
+    recStarting = false; ui.rec = null; render();
+    toast(e?.name === 'NotAllowedError' ? 'Bitte erlaube den Zugriff aufs Mikrofon (Schloss-Symbol neben der Adresse).' : 'Mikrofon nicht verfügbar: ' + (e.message || e.name));
+  }
 }
 // Einmal tippen: Aufnahme starten / beenden. Doppelt tippen während der Aufnahme: beenden und Dialog mit Rückfragen öffnen.
 let tapT = 0;
 function micTap(target) {
   if (!rec) return startRec(target);
+  if (Date.now() - rec.t0 < 1000) return; // versehentliche Doppel-Tipps beim Start ignorieren
   if (tapT) { clearTimeout(tapT); tapT = 0; rec.dialog = true; return stopRec(); }
   tapT = setTimeout(() => { tapT = 0; stopRec(); }, 380);
 }
@@ -279,13 +295,13 @@ async function finishRec(r) {
   const dur = (Date.now() - r.t0) / 1000;
   rec = null; ui.rec = null;
   if (!KEY) return;
-  if (dur < 0.8 || !blob.size) { render(); return toast('Aufnahme zu kurz.'); }
+  if (!blob.size) { render(); return toast('Es kam kein Ton an. Prüfe, ob das Mikrofon erlaubt ist.'); }
   if (r.target === 'entry') {
     const e = { id: uid(), date: ymd(addD(today(), ui.d)), ts: Date.now(), text: '', audio: true, dur, chat: [] };
     await storeAudio(e.id, blob);
     mut(() => S.entries.push(e));
     if (S.set.ai && S.set.autoStt) runSTT(e.id, blob, { dialog: r.dialog });
-    else if (r.dialog) toast('Für den Dialog bitte zuerst die lokale KI einrichten.');
+    else if (r.dialog) toast('Für den Dialog die lokale KI in den Einstellungen einschalten.');
   } else {
     render();
     if (!S.set.ai) return toast('Für Sprache im Dialog bitte zuerst die lokale KI einrichten.');
@@ -325,6 +341,13 @@ function startLLM() {
   p.then(() => { try { localStorage.removeItem(TRY); } catch {} }, () => { try { localStorage.removeItem(TRY); } catch {} });
   return p;
 }
+// Lädt beide Modelle nacheinander (schont den Arbeitsspeicher)
+async function prepareAI() {
+  try { await AI.loadSTT(S.set.stt); } catch {}
+  const g = await AI.gpuInfo();
+  if (g.ok && S.set.autoSum) { try { await startLLM(); toast('Die KI ist bereit.'); } catch {} }
+  ui.firstDl = false;
+}
 let crashed = null, safeMode = false;
 try { crashed = localStorage.getItem(TRY); localStorage.removeItem(TRY); } catch {}
 // Absturz-Schleife erkennen: mehr als 3 Starts in 2 Minuten
@@ -342,8 +365,10 @@ async function runSTT(id, blob, opts = {}) {
     const t = await AI.transcribe(pcm);
     delete ui.busy[id];
     mut(() => { e.text = t || e.text; });
-    if (t && S.set.autoSum) await runSum(id);
-    if (t && opts.dialog) { ui.talk = id; render(); await talkStep(id); document.getElementById('e-' + id)?.querySelector('.talk')?.scrollIntoView({ behavior: 'smooth', block: 'center' }); }
+    const gpuOk = (await AI.gpuInfo()).ok;
+    if (t && S.set.autoSum && gpuOk) await runSum(id);
+    if (t && opts.dialog && !gpuOk) toast('Rückfragen brauchen WebGPU, das dein Browser nicht hat.');
+    if (t && opts.dialog && gpuOk) { ui.talk = id; render(); await talkStep(id); document.getElementById('e-' + id)?.querySelector('.talk')?.scrollIntoView({ behavior: 'smooth', block: 'center' }); }
   } catch (err) { delete ui.busy[id]; renderSoft(); toast('Spracherkennung: ' + err.message); }
 }
 async function runSum(id) {
@@ -463,17 +488,18 @@ function vHeute() {
   const latest = S.entries.filter(e => e.date === key).sort((a, b) => b.ts - a.ts)[0];
   const open = S.todos.filter(t => !t.done), done = S.todos.filter(t => t.done);
   const ask = S.todos.find(t => !t.done && t.at && !t.cal);
-  const recOn = ui.rec === 'entry';
+  const recOn = ui.rec === 'entry', starting = ui.rec === 'starting:entry';
   return `
   <section class="page hero2">
     <p class="date">${fD(today(), { weekday: 'long', day: 'numeric', month: 'long' })}</p>
     ${canRec ? `<button class="mic ${recOn ? 'on' : ''}" data-a="rec" aria-label="${recOn ? 'Aufnahme beenden' : 'Sprachnotiz aufnehmen'}">${recOn ? ICON.stop : ICON.mic}</button>
-    <p class="rect" id="rect">${recOn ? 'Aufnahme läuft …' : 'Tippen und erzählen'}</p>
+    <p class="rect" id="rect">${recOn ? 'Aufnahme läuft …' : starting ? 'Mikrofon startet …' : 'Tippen und erzählen'}</p>
     <p class="hint">${recOn ? 'Tippen: fertig · Doppeltippen: fertig + Rückfragen' : ''}</p>` : '<p class="hint">Sprachaufnahme geht in diesem Browser nicht. Nutze die Diktiertaste deiner Tastatur.</p>'}
     <details class="wr" ${S.draft || !canRec ? 'open' : ''}><summary>oder schreiben</summary>
       <form data-f="entry" class="write"><textarea id="draft" aria-label="Eintrag schreiben" placeholder="Was beschäftigt dich?">${esc(S.draft)}</textarea>
       <div class="row"><button class="btn">Eintragen</button></div></form></details>
   </section>
+  <div id="ai-home">${aiHome()}</div>
   ${latest ? `<section class="page">${entryMini(latest)}</section>` : ''}
   ${ask ? `<section class="page ask"><p><b>In den Kalender übernehmen?</b><br>${esc(ask.text)} · ${whenLabel(when(ask))}</p>
     ${ui.tcal === ask.id ? calForm(ask) : `<div class="row"><button class="btn hi" data-a="tcal2" data-id="${ask.id}">Ja</button><button class="ghost" data-a="tcalno" data-id="${ask.id}">Nein</button></div>`}</section>` : ''}
@@ -502,15 +528,24 @@ function calForm(t) {
 }
 function entryMini(e) {
   const busy = ui.busy[e.id];
-  return `<article class="entry mini-e" id="e-${e.id}"><header><time>${hm(e.ts)}</time>
+  const editing = ui.edit === e.id;
+  return `<article class="entry mini-e" id="e-${e.id}"><header><time>${ui.tab === 'buch' ? fD(pd(e.date), { weekday: 'short', day: 'numeric', month: 'numeric' }) + ' · ' : ''}${hm(e.ts)}</time>
     ${e.audio ? `<button class="ghost" data-a="play" data-id="${e.id}">${ui.play === e.id ? '■ Stopp' : '▶ anhören'}</button>` : ''}
     ${busy ? `<span class="busy">${esc(busy)}</span>` : ''}</header>
     ${busy === 'Fasse zusammen …' ? `<p class="txt muted" id="live-${e.id}">${esc(ui.live[e.id] || '')}</p>` : ''}
-    ${e.points?.length ? `<ul class="pts">${e.points.map(x => `<li>${esc(x)}</li>`).join('')}</ul>` : e.sum ? `<p>${esc(e.sum)}</p>` : (!busy && e.text ? `<p class="txt">${esc(e.text)}</p>` : '')}
+    ${editing ? `<form data-f="edit" data-id="${e.id}" class="write"><textarea id="edtxt" rows="6">${esc(e.text)}</textarea><div class="row"><button class="btn">Speichern</button><button type="button" class="ghost" data-a="editx">Abbrechen</button></div></form>` : ''}
+    ${e.points?.length ? `<ul class="pts">${e.points.map(x => `<li>${esc(x)}</li>`).join('')}</ul>` : e.sum ? `<p>${esc(e.sum)}</p>` : (!busy && e.text && !editing ? `<p class="txt">${esc(e.text)}</p>` : '')}
+    ${e.insight ? `<p class="lbl">Erkenntnisse</p><p class="txt">${esc(e.insight)}</p>` : ''}
     ${e.next?.length ? `<p class="lbl">Vorschläge</p><ul class="next">${e.next.map((t, i) => `<li><span>→ ${esc(t)}</span><button class="ghost" data-a="n2t" data-id="${e.id}" data-i="${i}">+ Aufgabe</button></li>`).join('')}</ul>` : ''}
     ${!S.set.ai && !busy && !e.sum ? '<p class="hint">Automatische Zusammenfassung: in den Einstellungen die lokale KI einschalten.</p>' : ''}
     <div class="acts">${e.text ? `<button class="ghost" data-a="talk" data-id="${e.id}" ${busy ? 'disabled' : ''}>${ui.talk === e.id ? 'Dialog schließen' : 'Weiter darüber sprechen'}</button>` : ''}
-    ${e.text && e.sum ? `<details><summary>Volltext</summary><p class="txt">${esc(e.text)}</p></details>` : ''}</div>
+    ${e.text && e.sum ? `<details><summary>Volltext</summary><p class="txt">${esc(e.text)}</p></details>` : ''}
+    <details class="more"><summary aria-label="Mehr Aktionen">mehr</summary><div class="row">
+      ${e.audio && !e.text ? `<button class="ghost" data-a="stt" data-id="${e.id}" ${busy ? 'disabled' : ''}>In Text umwandeln</button>` : ''}
+      ${e.text ? `<button class="ghost" data-a="sum" data-id="${e.id}" ${busy ? 'disabled' : ''}>${e.sum ? 'Neu zusammenfassen' : 'Zusammenfassen'}</button>` : ''}
+      ${e.chat?.length > 1 ? `<button class="ghost" data-a="ins" data-id="${e.id}" ${busy ? 'disabled' : ''}>Erkenntnisse festhalten</button>` : ''}
+      <button class="ghost" data-a="edit" data-id="${e.id}">Text bearbeiten</button>
+      <button class="ghost" data-a="edel" data-id="${e.id}">Eintrag löschen</button></div></details></div>
     ${ui.talk === e.id ? talkPanel(e) : ''}</article>`;
 }
 // ---- Planen: Ziele, Routinen, Challenges ----
@@ -521,15 +556,15 @@ function vPlan() {
 }
 // ---- Einmalige Einrichtung ----
 function vSetup() {
-  const g = AI.st.gpu;
+  const g = AI.st.gpu, m = AI.MODELS[S.set.model];
   return `<section class="page"><h1>Willkommen${META.user ? ', ' + esc(META.user) : ''}</h1>
-  <p>Einmal kurz einrichten. Alles kannst du später in den Einstellungen ändern.</p>
+  <p>So funktioniert dein Journal: Tippen, erzählen, nochmal tippen. Daraus werden automatisch Stichpunkte, Aufgaben und Vorschläge.</p>
   <h2>Lokale KI</h2>
-  <p>Damit deine Sprachnotizen automatisch zu Text, Stichpunkten und Aufgaben werden. Läuft nur auf deinem Handy.</p>
+  <p>Damit das klappt, lädt die App einmalig eine kleine KI auf dein Handy (${m.label}, ${m.size}). Am besten im WLAN. Danach läuft alles offline, nichts verlässt dein Handy.</p>
   ${g && !g.ok ? '<p class="note">Dein Browser kann keine Zusammenfassung (kein WebGPU). Die Spracherkennung klappt trotzdem.</p>' : ''}
-  ${Object.entries(AI.MODELS).map(([k, m]) => `<label class="opt"><input type="radio" name="model" value="${k}" data-a="setmodel" ${S.set.model === k ? 'checked' : ''}><span><b>${m.label} · ${m.size}</b><span class="muted small">${m.hint}${k === S.set.model ? ' · empfohlen' : ''}</span></span></label>`).join('')}
-  <div class="row"><button class="btn hi" data-a="setupgo">Herunterladen (im WLAN)</button><button class="ghost" data-a="setupskip">Später</button></div>
-  ${ui.bioAv && !ui.bio ? `<h2>${BIO_NAME}</h2><p>Statt Passwort beim Öffnen.</p>${pendingPw ? `<button class="btn alt" data-a="setupbio">${BIO_NAME} einschalten</button>` : '<p class="muted small">Einschalten kannst du das in den Einstellungen.</p>'}` : ''}
+  <div class="row"><button class="btn hi" data-a="setupgo">Los geht's</button></div>
+  <p class="small muted">Das Modell kannst du später in den Einstellungen wechseln.</p>
+  ${ui.bioAv && !ui.bio && pendingPw ? `<h2>${BIO_NAME}</h2><p>Statt Passwort beim Öffnen.</p><button class="btn alt" data-a="setupbio">${BIO_NAME} einschalten</button>` : ''}
   </section>`;
 }
 function checkin() {
@@ -601,7 +636,7 @@ function talkPanel(e) {
 
 // ---- Tagebuch ----
 function vBuch() {
-  return `<section class="sec"><h2>Tagebuch</h2>
+  return `<section class="page"><h2>Tagebuch</h2>
   <input type="search" id="q" placeholder="Einträge durchsuchen" value="${esc(ui.q)}" aria-label="Einträge durchsuchen">
   <div id="elist" style="margin-top:12px">${entryList()}</div></section>`;
 }
@@ -609,7 +644,7 @@ function entryList() {
   const q = ui.q.trim().toLowerCase();
   const list = S.entries.filter(e => !q || [e.text, e.sum, e.insight, ...(e.topics || []), ...(e.next || [])].join(' ').toLowerCase().includes(q)).sort((a, b) => b.ts - a.ts);
   if (!list.length) return `<p class="empty">${q ? 'Nichts gefunden.' : 'Noch keine Einträge. Auf „Heute“ kannst du loslegen.'}</p>`;
-  return list.map(entryCard).join('');
+  return list.map(entryMini).join('');
 }
 
 // ---- Ziele ----
@@ -617,7 +652,7 @@ function vZiele() {
   const s = ui.gs, p = curPeriod(s, ui.go);
   return `<section class="sec">
   <div class="seg" role="group" aria-label="Zeitraum">${[['w', 'Woche'], ['m', 'Monat'], ['y', 'Jahr']].map(([k, l]) => `<button data-a="gs" data-v="${k}" aria-pressed="${s === k}">${l}</button>`).join('')}</div>
-  <div class="navp"><button class="mini" data-a="go" data-v="-1" aria-label="Zurück">‹</button><h2>${SNAME[s]} · ${pLabel(s, p)}</h2><button class="mini" data-a="go" data-v="1" aria-label="Weiter">›</button></div>
+  <div class="navp"><button class="mini" data-a="go" data-v="-1" aria-label="Zurück">‹</button><h2>${pLabel(s, p)}</h2><button class="mini" data-a="go" data-v="1" aria-label="Weiter">›</button></div>
   ${ui.go ? '<button class="ghost" data-a="go" data-v="0">Zur aktuellen Periode</button>' : ''}
   ${goalBlock(s, p)}</section>`;
 }
@@ -712,12 +747,30 @@ function vChall() {
 function vSet() {
   const a = AI.st, g = a.gpu;
   const pct = x => Math.round((x || 0) * 100);
-  return `<section class="sec"><h2>Anmeldung</h2>
+  return `  <section class="sec"><h2>Lokale KI</h2>
+  <p>Die KI ist <b>${S.set.ai ? 'eingeschaltet' : 'ausgeschaltet'}</b>. Sie läuft nur auf deinem Gerät und startet, sobald du etwas aufnimmst.</p>
+  ${g && !g.ok ? '<div class="note err">Dieser Browser bietet kein WebGPU. Spracherkennung funktioniert, Zusammenfassung und Dialog nicht. Am besten: aktuelles Chrome auf Android oder Safari ab iOS 26.</div>' : ''}
+  <div id="ai-status">${aiStatus()}</div>
+  <div class="row">${AI.st.llm === 'ready' && AI.st.stt === 'ready' ? '' : '<button class="btn hi" data-a="aiload">Jetzt laden</button>'}<button class="ghost" data-a="aitoggle">${S.set.ai ? 'KI ausschalten' : 'KI einschalten'}</button></div>
+  <h3>Sprachmodell</h3>
+  ${Object.entries(AI.MODELS).map(([k, m]) => `<label class="opt"><input type="radio" name="model" value="${k}" data-a="setmodel" ${S.set.model === k ? 'checked' : ''}><span><b>${m.label} · ${m.size}</b><span class="muted small">${m.hint}${k === defaultModel() ? ' · empfohlen für dein Gerät' : ''}</span></span></label>`).join('')}
+  <h3>Spracherkennung</h3>
+  ${Object.entries(AI.STT).map(([k, m]) => `<label class="opt"><input type="radio" name="stt" value="${k}" data-a="setstt" ${S.set.stt === k ? 'checked' : ''}><span><b>${m.label} · ${m.size}</b></span></label>`).join('')}
+  <label class="opt"><input type="checkbox" data-a="setauto" data-k="autoSum" ${S.set.autoSum ? 'checked' : ''}><span><b>Automatisch zusammenfassen</b><span class="muted small">Aus: nur Text, keine Stichpunkte und Aufgaben</span></span></label>
+  ${S.set.ai ? '<button class="ghost" data-a="aidel">Heruntergeladene Modelle löschen</button>' : ''}
+  </section>
+<section class="sec"><h2>Anmeldung</h2>
   <p>Angemeldet als <b>${esc(META.user || '–')}</b>.</p>
   ${ui.bio ? `<p><b>${BIO_NAME} ist aktiv.</b> Beim Öffnen der App meldest du dich damit an.</p><button class="ghost" data-a="biooff">${BIO_NAME} ausschalten</button>`
     : ui.bioAv ? `<p>Mit ${BIO_NAME} anmelden statt mit Passwort. Einmal kurz mit deinem Passwort bestätigen:</p>
       <form data-f="bioon" class="addf"><input type="password" id="bio-pw" placeholder="Passwort" autocomplete="current-password"><button class="btn hi">Aktivieren</button></form>`
     : '<p class="muted">Dieses Gerät oder dieser Browser bietet keine Anmeldung per Fingerabdruck oder Gesicht. Du bleibst trotzdem angemeldet, wenn du das beim Anmelden ausgewählt hast.</p>'}
+  </section>
+  <section class="sec"><h2>Backup</h2>
+  <p>Das Backup ist genauso verschlüsselt wie das Tagebuch und nur mit deinem Passwort lesbar. Damit kannst du auch auf ein neues Handy umziehen.</p>
+  <div class="row"><button class="btn alt" data-a="bak" data-v="1">Backup mit Aufnahmen</button><button class="btn alt" data-a="bak" data-v="0">Backup nur Text</button></div>
+  <h3>Passwort ändern</h3>
+  <form data-f="pw" class="rtf" style="grid-template-columns:minmax(0,1fr)"><input type="password" id="pw-old" placeholder="Aktuelles Passwort" autocomplete="current-password"><input type="password" id="pw-new" placeholder="Neues Passwort (mind. 8 Zeichen)" autocomplete="new-password"><div><button class="btn alt">Ändern</button></div></form>
   </section>
   <section class="sec"><h2>Privatsphäre</h2>
   <ul class="priv">
@@ -727,27 +780,6 @@ function vSet() {
     <li>Kalender-Erinnerungen sind Dateien, die du selbst in deinen Kalender übernimmst. Nur der Titel des Ziels landet dort.</li>
     <li>Passwort vergessen heißt Daten weg. Es gibt keine Hintertür. Mach ab und zu ein verschlüsseltes Backup.</li>
   </ul></section>
-  <section class="sec"><h2>Lokale KI</h2>
-  ${g === null ? '<p class="muted">Prüfe Gerät …</p>' : g.ok ? `<p>Dein Gerät unterstützt WebGPU${g.f16 ? '' : ' (ohne f16, Modelle sind etwas größer)'}.</p>` : '<div class="note err">Dieser Browser bietet kein WebGPU. Spracherkennung funktioniert trotzdem, Zusammenfassung und Dialog nicht. Am besten: aktuelles Chrome auf Android oder Safari ab iOS 26.</div>'}
-  ${crashed ? `<div class="note err">Beim letzten Laden des Modells „${esc(AI.MODELS[crashed]?.label || crashed)}“ ist die App neu gestartet — dafür reicht der Arbeitsspeicher deines Handys vermutlich nicht. Nimm ein kleineres Modell${crashed === 'light' ? ' oder nutze nur die Spracherkennung' : ' (z. B. „Leicht“)'}.</div>` : ''}
-  <h3>Sprachmodell für Zusammenfassung & Dialog</h3>
-  ${Object.entries(AI.MODELS).map(([k, m]) => `<label class="opt"><input type="radio" name="model" value="${k}" data-a="setmodel" ${S.set.model === k ? 'checked' : ''}><span><b>${m.label} · ${m.size}</b><span class="muted small">${m.hint}</span></span></label>`).join('')}
-  <h3>Spracherkennung (Whisper)</h3>
-  ${Object.entries(AI.STT).map(([k, m]) => `<label class="opt"><input type="radio" name="stt" value="${k}" data-a="setstt" ${S.set.stt === k ? 'checked' : ''}><span><b>${m.label} · ${m.size}</b></span></label>`).join('')}
-  <h3>Status</h3>
-  <div id="ai-status">${aiStatus()}</div>
-  <div class="row"><button class="btn hi" data-a="aiload">${S.set.ai ? 'KI jetzt starten' : 'KI herunterladen & einrichten'}</button>${S.set.ai ? '<button class="ghost" data-a="aidel">Modelle vom Gerät löschen</button>' : ''}</div>
-  <p class="small muted">Einmaliger Download im WLAN empfohlen. Danach starten die Modelle offline aus dem Gerätespeicher, das dauert bei jedem App-Start ein paar Sekunden.</p>
-  <label class="opt"><input type="checkbox" data-a="setauto" data-k="autoStt" ${S.set.autoStt ? 'checked' : ''}><span><b>Aufnahmen automatisch in Text umwandeln</b></span></label>
-  <label class="opt"><input type="checkbox" data-a="setauto" data-k="autoSum" ${S.set.autoSum ? 'checked' : ''}><span><b>Einträge automatisch zusammenfassen</b></span></label>
-  ${localVoices().length ? `<h3>Vorlesestimme (offline)</h3><select id="voice" data-a="voice">${localVoices().map(v => `<option ${S.set.voice === v.name ? 'selected' : ''}>${esc(v.name)}</option>`).join('')}</select>` : ''}
-  </section>
-  <section class="sec"><h2>Backup</h2>
-  <p>Das Backup ist genauso verschlüsselt wie das Tagebuch und nur mit deinem Passwort lesbar. Damit kannst du auch auf ein neues Handy umziehen.</p>
-  <div class="row"><button class="btn alt" data-a="bak" data-v="1">Backup mit Aufnahmen</button><button class="btn alt" data-a="bak" data-v="0">Backup nur Text</button></div>
-  <h3>Passwort ändern</h3>
-  <form data-f="pw" class="rtf" style="grid-template-columns:minmax(0,1fr)"><input type="password" id="pw-old" placeholder="Aktuelles Passwort" autocomplete="current-password"><input type="password" id="pw-new" placeholder="Neues Passwort (mind. 8 Zeichen)" autocomplete="new-password"><div><button class="btn alt">Ändern</button></div></form>
-  </section>
   <section class="sec"><h2>Abmelden</h2><p>Beim nächsten Öffnen brauchst du dann dein Passwort${'' }.</p><button class="btn alt" data-a="lock">Abmelden</button></section>
   <section class="sec"><h2>Alles löschen</h2><p>Löscht Tagebuch, Aufnahmen und Ziele unwiderruflich von diesem Gerät.</p>
   <button class="btn warn" data-a="wipe">${ui.sure === 'wipe' ? 'Wirklich alles löschen? Nochmal tippen' : 'Alles löschen'}</button></section>`;
@@ -797,9 +829,12 @@ async function enter() {
   idb.get('kv', 'bio').then(b => { ui.bio = !!b; return bioAvailable(); }).then(v => { ui.bioAv = v; if (ui.tab === 'set') renderSoft(); }).catch(() => {});
   AI.gpuInfo().then(() => ui.tab === 'set' && renderSoft());
   render();
-  if (crashed && S.set.model === crashed) toast('Das KI-Modell war zu groß für dein Handy. Wähl ein kleineres.');
+  if (crashed && S.set.model === crashed) {
+    const down = { big: 'std', std: 'light' }[crashed];
+    if (down) { S.set.model = down; save(); toast(`Das KI-Modell war zu groß für dein Handy. Ich nehme jetzt „${AI.MODELS[down].label}“.`); }
+    else { S.set.autoSum = false; save(); toast('Dein Handy schafft das Sprachmodell nicht. Die Spracherkennung läuft weiter.'); }
+  }
   if (safeMode) toast('Die App ist mehrmals neu gestartet. Die KI startet erst, wenn du sie brauchst.');
-  // Sprachmodell im Hintergrund vorladen, damit die Zusammenfassung direkt nach der Aufnahme kommt
   if (location.hostname === 'localhost') window.__t = { get S() { return S; }, render, mut };
 }
 async function doBio() {
@@ -889,9 +924,7 @@ document.addEventListener('click', async ev => {
     case 'tcal2': ui.tcal = D.id; render(); break;
     case 'tcalno': mut(() => { const t = S.todos.find(x => x.id === D.id); if (t) t.cal = 'no'; }); break;
     case 'n2t': { const e = E(D.id), t = e?.next?.[+D.i]; if (t) { mut(() => S.todos.push(mkTodo(t, e.ts, e.id))); toast('Zu deinen Aufgaben hinzugefügt'); } break; }
-    case 'setupgo': S.set.onboarded = true; S.set.ai = true; save(); ui.tab = 'heute'; render();
-      AI.loadSTT(S.set.stt).catch(() => {}); AI.gpuInfo().then(g => g.ok && startLLM().catch(() => {}));
-      toast('Die KI lädt im Hintergrund. Den Fortschritt siehst du oben.'); break;
+    case 'setupgo': S.set.onboarded = true; S.set.ai = true; save(); ui.tab = 'heute'; ui.firstDl = true; render(); prepareAI(); break;
     case 'setupskip': S.set.onboarded = true; save(); ui.tab = 'heute'; render(); break;
     case 'setupbio': try { await bioEnable(pendingPw); ui.bio = true; pendingPw = ''; render(); toast(BIO_NAME + ' ist eingerichtet'); } catch (e) { toast(e?.name === 'NotAllowedError' ? 'Abgebrochen.' : 'Ging nicht: ' + (e.message || e.name)); } break;
     case 'gotoGoals': ui.tab = 'plan'; ui.ps = 'ziele'; ui.gs = D.s; ui.go = +(D.o || 0); window.scrollTo(0, 0); render(); break;
@@ -915,11 +948,9 @@ document.addEventListener('click', async ev => {
     case 'cdel': mut(() => { S.challenges = S.challenges.filter(x => x.id !== D.id); }); toast('Challenge gelöscht — Rückgängig oben möglich'); break;
     case 'ccal': { const c = S.challenges.find(x => x.id === D.id); if (!c) break; const st = pd(c.start); st.setHours(8, 0);
       download(`Challenge ${fileSafe(c.name)}.ics`, ics({ title: c.name, desc: `Challenge: ${c.days} Tage`, start: st, mins: 15, rrule: `FREQ=DAILY;COUNT=${c.days}` }), 'text/calendar'); toast('Termin-Datei geladen.'); break; }
-    case 'aiload': S.set.ai = true; save(); render();
-      AI.loadSTT(S.set.stt).catch(() => {});
-      AI.gpuInfo().then(g => g.ok && startLLM().catch(() => {}));
-      break;
+    case 'aiload': S.set.ai = true; save(); render(); prepareAI(); break;
     case 'biooff': await idb.del('kv', 'bio'); if (remember) await keepSession(true); ui.bio = false; render(); toast(BIO_NAME + ' ausgeschaltet'); break;
+    case 'aitoggle': S.set.ai = !S.set.ai; save(); render(); toast(S.set.ai ? 'KI eingeschaltet' : 'KI ausgeschaltet'); break;
     case 'aidel': await AI.deleteModels(); S.set.ai = false; save(); render(); toast('Modelle gelöscht'); break;
     case 'bak': backup(D.v === '1'); break;
     case 'wipe': if (ui.sure !== 'wipe') { ui.sure = 'wipe'; render(); break; }
@@ -1063,12 +1094,19 @@ document.addEventListener('submit', async ev => {
 });
 
 function aiStatus() {
-  const a = AI.st, pct = x => Math.round((x || 0) * 100), L = { off: 'nicht geladen', loading: 'lädt …', ready: 'bereit', error: 'Fehler' };
+  const a = AI.st, pct = x => Math.round((x || 0) * 100), L = { off: 'startet bei Bedarf', loading: 'lädt …', ready: 'bereit ✓', error: 'Fehler' };
   return `<p>Spracherkennung: <b>${L[a.stt]}</b></p>
   ${a.stt === 'loading' ? `<div class="prog"><i style="width:${pct(a.sttP)}%"></i></div><p class="small muted">${pct(a.sttP)} %</p>` : ''}
   <p>Sprachmodell: <b>${L[a.llm]}</b></p>
   ${a.llm === 'loading' ? `<div class="prog"><i style="width:${pct(a.llmP)}%"></i></div><p class="small muted">${esc(a.llmText)}</p>` : ''}
   ${a.err ? `<div class="note err">${esc(a.err)}</div>` : ''}`;
+}
+function aiHome() {
+  const a = AI.st, pct = x => Math.round((x || 0) * 100);
+  if (a.stt === 'loading' && a.sttP < 1) return `<div class="aibar"><span>Spracherkennung wird vorbereitet … ${pct(a.sttP)} %</span><div class="prog"><i style="width:${pct(a.sttP)}%"></i></div></div>`;
+  if (a.llm === 'loading') return `<div class="aibar"><span>${ui.firstDl ? 'KI wird einmalig heruntergeladen' : 'KI startet'} … ${pct(a.llmP)} %</span><div class="prog"><i style="width:${pct(a.llmP)}%"></i></div></div>`;
+  if (a.llm === 'error' && a.err) return `<p class="note err">KI: ${esc(a.err)}</p>`;
+  return '';
 }
 function aiMini() {
   const a = AI.st;
@@ -1082,6 +1120,7 @@ AI.on(() => {
   if (!KEY) return;
   const st = $('#st'); if (st) st.textContent = aiMini();
   const box = $('#ai-status'); if (box) box.innerHTML = aiStatus();
+  const hb = $('#ai-home'); if (hb) hb.innerHTML = aiHome();
   const sig = AI.st.llm + AI.st.stt; if (sig !== lastAi) { lastAi = sig; if (ui.tab === 'set' && !box) renderSoft(); }
 });
 
@@ -1094,7 +1133,7 @@ document.addEventListener('visibilitychange', () => {
 
 // ---------------- Start ----------------
 (async () => {
-  if ('serviceWorker' in navigator && location.protocol === 'https:') { navigator.serviceWorker.register('sw.js').catch(() => {}); const had = !!navigator.serviceWorker.controller; navigator.serviceWorker.addEventListener('controllerchange', () => { if (had) ui.update = true; const st = $('#st'); if (st && had) st.innerHTML = '<button class="ghost" data-a="reload">Neue Version: tippen</button>'; }); }
+  if ('serviceWorker' in navigator && window.isSecureContext && !localStorage.getItem('bujo.noSW')) { navigator.serviceWorker.register('sw.js').catch(() => {}); const had = !!navigator.serviceWorker.controller; navigator.serviceWorker.addEventListener('controllerchange', () => { if (had) ui.update = true; const st = $('#st'); if (st && had) st.innerHTML = '<button class="ghost" data-a="reload">Neue Version: tippen</button>'; }); }
   try { META = await idb.get('kv', 'meta'); } catch (e) { app.innerHTML = '<p class="boot">Dieser Browser erlaubt keinen lokalen Speicher (privates Fenster?).</p>'; return; }
   lockMode = META ? 'unlock' : 'create';
   if (META) {

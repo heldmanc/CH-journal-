@@ -11,6 +11,9 @@ export const STT = {
   small: { id: 'onnx-community/whisper-small', label: 'Genauer', size: 'ca. 250 MB' }
 };
 
+// Nur für automatische Tests auf dem eigenen Rechner (localhost): simulierte KI
+const MOCK = (() => { try { return location.hostname === 'localhost' && localStorage.getItem('bujo.mockAI') === '1'; } catch { return false; } })();
+const wait = ms => new Promise(r => setTimeout(r, ms));
 export const st = { gpu: null, llm: 'off', llmKey: null, llmP: 0, llmText: '', stt: 'off', sttKey: null, sttP: 0, err: '' };
 const subs = new Set();
 export const on = f => (subs.add(f), () => subs.delete(f));
@@ -20,6 +23,7 @@ let webllm = null, engine = null, llmLoading = null;
 const lib = async () => webllm || (webllm = await import('./vendor/web-llm.js'));
 
 export async function gpuInfo() {
+  if (MOCK) return (st.gpu = { ok: true, f16: true });
   if (st.gpu) return st.gpu;
   let r = { ok: false, f16: false };
   try {
@@ -33,6 +37,7 @@ export async function gpuInfo() {
 const modelId = async key => { const g = await gpuInfo(); return `${MODELS[key].base}-${g.f16 ? 'q4f16_1' : 'q4f32_1'}-MLC`; };
 
 export async function llmCached(key) {
+  if (MOCK) return st.llm === 'ready';
   try { const w = await lib(); return await w.hasModelInCache(await modelId(key)); } catch { return false; }
 }
 
@@ -41,6 +46,7 @@ export function loadLLM(key) {
   if (llmLoading && st.llmKey === key) return llmLoading;
   st.llmKey = key; st.llm = 'loading'; st.llmP = 0; st.llmText = 'Startet …'; st.err = ''; emit();
   llmLoading = (async () => {
+    if (MOCK) { for (let i = 1; i <= 5; i++) { await wait(150); st.llmP = i / 5; st.llmText = 'Lade Modell'; emit(); } engine = { mock: true }; st.llm = 'ready'; emit(); return engine; }
     const g = await gpuInfo();
     if (!g.ok) throw new Error('Dieser Browser bietet kein WebGPU. Zusammenfassen und Dialog brauchen WebGPU (aktuelles Chrome auf Android oder Safari ab iOS 26).');
     const w = await lib();
@@ -59,6 +65,13 @@ const clean = t => t.replace(/<think>[\s\S]*?(<\/think>|$)/g, '').trim();
 
 export async function complete(messages, { onText, max = 500, temp = 0.6 } = {}) {
   if (!engine) throw new Error('Die lokale KI ist noch nicht gestartet.');
+  if (MOCK) {
+    const last = messages[messages.length - 1].content;
+    const out = /KERNPUNKTE/.test(last) ? 'KERNPUNKTE:\n- Der Tag war voll\n- Das Gespräch mit Philipp beschäftigt mich\n- Ich will mich bei Papa melden\nTHEMEN: Arbeit, Familie\nVORHABEN:\n- Samstag um 15 Uhr Papa anrufen\n- Mit Philipp das QA2-Thema klären\nNÄCHSTE SCHRITTE:\n- Schreib dir zwei Punkte für das Gespräch auf\n- Plane heute Abend eine Pause ein'
+      : /Stichpunkten zusammen/.test(last) ? '- Muster: Ich gehe Konflikten aus dem Weg\n- Nächster Schritt: Philipp direkt ansprechen'
+      : 'Ich höre, dass dich das Gespräch beschäftigt. Was passiert meistens, kurz bevor ihr aneinander vorbeiredet?';
+    let t = ''; for (const w of out.split(/(?<= )/)) { t += w; onText?.(t); await wait(5); } return out;
+  }
   const r = await engine.chat.completions.create({
     messages, stream: true, temperature: temp, max_tokens: max,
     extra_body: { enable_thinking: false }
@@ -75,6 +88,7 @@ const pending = new Map();
 const files = {};
 export function loadSTT(key) {
   if (sttReady && st.sttKey === key) return sttReady;
+  if (MOCK) { st.sttKey = key; st.stt = 'loading'; emit(); return (sttReady = (async () => { for (let i = 1; i <= 4; i++) { await wait(120); st.sttP = i / 4; emit(); } st.stt = 'ready'; emit(); })()); }
   st.sttKey = key; st.stt = 'loading'; st.sttP = 0; emit();
   if (!sttW) {
     sttW = new Worker(new URL('./stt-worker.js', import.meta.url), { type: 'module' });
@@ -98,6 +112,7 @@ export function loadSTT(key) {
 }
 export async function transcribe(pcm) {
   if (!sttReady) throw new Error('Spracherkennung ist nicht gestartet.');
+  if (MOCK) { await sttReady; await wait(300); return 'Heute war viel los. Samstag um 15 Uhr will ich Papa anrufen und mit Philipp das QA2-Thema klären.'; }
   await sttReady;
   const id = ++seq;
   return new Promise((res, rej) => { pending.set(id, { res, rej }); sttW.postMessage({ type: 'run', id, audio: pcm }, [pcm.buffer]); });

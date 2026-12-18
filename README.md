@@ -35,7 +35,7 @@ Der Server liefert nur den Programmcode aus – deine Einträge sieht er nie.
 ## Aufs Handy
 - **Android**: Adresse in Chrome öffnen → Menü ⋮ → „Zum Startbildschirm hinzufügen“.
 - **iPhone**: Adresse in Safari öffnen → Teilen → „Zum Home-Bildschirm“.
-- Dann in der App: Passwort festlegen → Zahnrad → „KI herunterladen & einrichten“ (am besten im WLAN).
+- Dann in der App: Benutzer und Passwort anlegen → „Los geht's“. Die KI lädt einmalig im Hintergrund (am besten im WLAN).
 
 ## Voraussetzungen für die KI
 - Spracherkennung läuft in jedem aktuellen Browser.
