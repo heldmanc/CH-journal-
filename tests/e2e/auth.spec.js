@@ -37,9 +37,14 @@ test.describe('Konto & Anmeldung', () => {
 
   test('falscher Benutzername wird abgelehnt', async ({ page }) => {
     await signUp(page);
+    let navs = 0; page.on('framenavigated', f => { if (f === page.mainFrame()) navs++; });
     await gotoTab(page, 'set'); await page.click('button[data-a=lock]');
-    await page.fill('#un', 'jemand'); await page.fill('#pu', PW); await page.click('form[data-f=unlock] .btn');
+    await page.fill('#un', 'jemand'); await page.fill('#pu', PW);
+    await expect(page.locator('#un')).toHaveValue('jemand');
+    await page.click('form[data-f=unlock] .btn');
     await expect(page.locator('[role=alert]')).toBeVisible();
+    await expect(page.locator('.hero2')).toHaveCount(0);
+    expect(navs, 'App darf nicht neu laden').toBe(0);
   });
 
   test('Eingaben im Anmeldefenster überstehen ein Neuzeichnen (Regression)', async ({ page }) => {
