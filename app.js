@@ -34,7 +34,7 @@ const ICON = {
   gear: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg>',
   lock: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>'
 };
-const TABS = [['heute', 'Heute', 'today'], ['buch', 'Tagebuch', 'book'], ['ziele', 'Ziele', 'goal'], ['tracker', 'Routinen', 'grid'], ['chall', 'Challenges', 'flag']];
+const TABS = [['heute', 'Heute', 'today'], ['buch', 'Tagebuch', 'book'], ['plan', 'Planen', 'goal']];
 
 // ---------------- Speicher (IndexedDB) ----------------
 const idb = (() => {
@@ -120,7 +120,7 @@ const ITER = 400000;
 // ---------------- Zustand ----------------
 let S = null, META = null;
 const ui = { live: {}, tab: 'heute', d: 0, gs: 'w', go: 0, ts: 'w', to: 0, lt: 'task', q: '', edit: null, talk: null, cal: null, rtedit: null, sure: null, busy: {}, rec: null, play: null, dlg: null };
-const blank = () => ({ v: 1, routines: [], checks: {}, goals: [], challenges: [], log: {}, entries: [], set: { ai: false, model: 'std', stt: 'base', autoStt: true, autoSum: true, voice: '' }, draft: '' });
+const blank = () => ({ v: 1, todos: [], routines: [], checks: {}, goals: [], challenges: [], log: {}, entries: [], set: { ai: false, model: 'std', stt: 'base', autoStt: true, autoSum: true, voice: '' }, draft: '' });
 function norm(s) {
   const b = blank(); s = s && typeof s === 'object' ? s : {};
   for (const k in b) if (s[k] == null) s[k] = b[k];
@@ -227,6 +227,10 @@ function parseWhen(txt, base) {
   return { d, hasTime: !!time };
 }
 const whenLabel = w => fD(w.d, { weekday: 'short', day: 'numeric', month: 'numeric' }) + (w.hasTime ? ', ' + pad(w.d.getHours()) + ':' + pad(w.d.getMinutes()) + ' Uhr' : '');
+function mkTodo(text, ts, src) {
+  const w = parseWhen(text, new Date(ts || Date.now()));
+  return { id: uid(), text, done: false, at: w ? w.d.getTime() : null, hasTime: !!w?.hasTime, cal: null, src: src || null, ts: Date.now() };
+}
 const BYDAY = { 1: 'MO', 2: 'MO,TH', 3: 'MO,WE,FR', 4: 'MO,TU,TH,SA', 5: 'MO,TU,WE,TH,FR', 6: 'MO,TU,WE,TH,FR,SA' };
 
 // ---------------- Audio ----------------
@@ -310,7 +314,7 @@ So arbeitest du:
 Antworte immer auf Deutsch und duze mich. /no_think`;
 
 async function ensureLLM() {
-  if (!S.set.ai) { ui.tab = 'set'; render(); toast('Richte zuerst die lokale KI ein.'); throw new Error('KI nicht eingerichtet'); }
+  if (!S.set.ai) { toast('Schalte die lokale KI in den Einstellungen ein.'); throw new Error('KI nicht eingerichtet'); }
   return startLLM();
 }
 // Merkt sich, ob das Laden des Modells die App abstürzen ließ (zu wenig Arbeitsspeicher)
@@ -365,15 +369,7 @@ NÄCHSTE SCHRITTE:
       e.topics = th.split(/[,;]/).map(x => x.trim().replace(/^[-•*]\s*/, '')).filter(Boolean).slice(0, 4);
       e.tasks = lines(sec('VORHABEN')).slice(0, 5);
       e.next = lines(sec('N(?:Ä|AE)CHSTE SCHRITTE')).slice(0, 3);
-      if (!e.logged) {
-        e.logged = {};
-        e.tasks.forEach((t, i) => {
-          const w = parseWhen(t, new Date(e.ts)), k = ymd(w && w.d >= today() ? w.d : pd(e.date));
-          const L = S.log[k] || (S.log[k] = { items: [], mood: 0 });
-          L.items.push({ id: uid(), t: w?.hasTime ? 'event' : 'task', text: t, done: false });
-          e.logged[i] = k;
-        });
-      }
+      if (!e.logged) { e.logged = true; e.tasks.forEach(t => S.todos.push(mkTodo(t, e.ts, e.id))); }
     });
   } catch (err) { delete ui.busy[id]; renderSoft(); if (err.message !== 'KI nicht eingerichtet') toast('KI: ' + err.message); }
 }
@@ -428,11 +424,16 @@ window.speechSynthesis?.addEventListener?.('voiceschanged', () => KEY && renderS
 // ---------------- Rendering ----------------
 const app = $('#app');
 let lastFocus = null;
+// Eingaben überleben jedes Neuzeichnen (nichts springt, nichts geht verloren)
+const keep = new Map();
+document.addEventListener('input', e => { const t = e.target; if (t.id && /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName) && t.type !== 'checkbox' && t.type !== 'radio' && t.type !== 'file') keep.set(t.id, t.value); }, true);
 function render() {
   if (!KEY) return renderLock();
-  const f = document.activeElement?.id; const sel = f && document.activeElement.selectionStart;
+  if (!S.set.onboarded && ui.tab !== 'set') ui.tab = 'setup';
+  const f = document.activeElement?.id; let sel = null; try { sel = f && document.activeElement.selectionStart; } catch {}
   const y = window.scrollY;
   app.innerHTML = shell();
+  for (const [id, val] of keep) { const el = document.getElementById(id); if (el && el.value !== val) el.value = val; }
   if (f) { const el = document.getElementById(f); if (el) { el.focus({ preventScroll: true }); try { if (sel != null) el.setSelectionRange(sel, sel); } catch {} } }
   window.scrollTo(0, y);
 }
@@ -440,57 +441,90 @@ const renderSoft = render;
 
 function shell() {
   const tabs = TABS.map(([k, l, i]) => `<button data-a="tab" data-t="${k}" ${ui.tab === k ? 'aria-current="page"' : ''}>${ICON[i]}<span>${l}</span></button>`).join('');
-  const view = { heute: vHeute, buch: vBuch, ziele: vZiele, tracker: vTracker, chall: vChall, set: vSet }[ui.tab]();
+  if (ui.tab === 'setup') return `<main class="wrap narrow">${vSetup()}</main>`;
+  const view = { heute: vHeute, buch: vBuch, plan: vPlan, set: vSet }[ui.tab]();
   return `<header class="top"><div class="wrap"><span class="brand">Bullet Journal</span><nav class="tabs" aria-label="Bereiche">${tabs}</nav>
-  <span class="st" id="st" aria-live="polite">Verschlüsselt gespeichert</span>
+  <span class="st" id="st" aria-live="polite">${aiMini()}</span>
   <button class="icon" data-a="undo" title="Rückgängig" aria-label="Rückgängig" ${undo.length ? '' : 'disabled'}><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M9 14L4 9l5-5"/><path d="M4 9h10a6 6 0 0 1 0 12h-3"/></svg></button>
-  <button class="icon" data-a="tab" data-t="set" title="Privat & KI" aria-label="Einstellungen: Privat und KI" ${ui.tab === 'set' ? 'aria-current="page"' : ''}>${ICON.gear}</button>
-  <button class="icon" data-a="lock" title="Abmelden" aria-label="Abmelden und sperren">${ICON.lock}</button></div></header>
-  <main class="wrap">${view}</main>
+  <button class="icon" data-a="tab" data-t="set" title="Einstellungen" aria-label="Einstellungen" ${ui.tab === 'set' ? 'aria-current="page"' : ''}>${ICON.gear}</button></div></header>
+  <main class="wrap narrow">${view}</main>
   <nav class="bottom" aria-label="Bereiche"><div class="tabs">${tabs}</div></nav>`;
 }
 
-// ---- Heute ----
+// ---- Heute: nur Sprechen, Zusammenfassung, Aufgaben ----
 function vHeute() {
-  const day = addD(today(), ui.d), key = ymd(day);
-  const L = S.log[key] || { items: [], mood: 0 };
-  const ents = S.entries.filter(e => e.date === key).sort((a, b) => b.ts - a.ts);
-  const latest = ents[0], rest = ents.slice(1);
-  const active = S.routines;
-  const ch = S.challenges.filter(c => key >= c.start && key <= ymd(addD(pd(c.start), c.days - 1)));
-  const wk = curPeriod('w', 0), wg = S.goals.filter(g => g.scope === 'w' && g.period === ymd(monday(day)));
-  const isT = ui.d === 0;
+  const key = ymd(today());
+  const latest = S.entries.filter(e => e.date === key).sort((a, b) => b.ts - a.ts)[0];
+  const open = S.todos.filter(t => !t.done), done = S.todos.filter(t => t.done);
+  const ask = S.todos.find(t => !t.done && t.at && !t.cal);
+  const recOn = ui.rec === 'entry';
   return `
-  <section class="sec hero">
-    <div>
-      <div class="dayhd"><button class="mini" data-a="day" data-v="-1" aria-label="Vorheriger Tag">‹</button>
-        <div><h1>${isT ? 'Heute' : fD(day, { weekday: 'long' })}</h1><p>${fD(day, { weekday: isT ? 'long' : undefined, day: 'numeric', month: 'long', year: 'numeric' })} · KW ${isoW(day)}</p></div>
-        <button class="mini" data-a="day" data-v="1" aria-label="Nächster Tag" ${ui.d >= 0 ? 'disabled' : ''}>›</button>
-        ${!isT ? '<button class="ghost" data-a="day" data-v="0">Zu heute</button>' : ''}</div>
-      ${canRec ? `<div class="recbox"><button class="mic ${ui.rec === 'entry' ? 'on' : ''}" data-a="rec" aria-label="${ui.rec === 'entry' ? 'Aufnahme beenden' : 'Sprachnotiz aufnehmen'}">${ui.rec === 'entry' ? ICON.stop : ICON.mic}</button>
-        <div><p class="rect" id="rect">${ui.rec === 'entry' ? 'Aufnahme läuft …' : 'Tippen und frei sprechen'}</p>
-        <p class="muted small">${S.set.ai ? 'Nochmal tippen beendet. Doppelt tippen beendet und öffnet Rückfragen. Danach wird automatisch zusammengefasst.' : 'Die Aufnahme bleibt verschlüsselt auf dem Gerät.'}</p></div></div>` : '<p class="muted">Sprachaufnahme wird von diesem Browser nicht unterstützt — schreib oder nutze die Diktiertaste deiner Tastatur.</p>'}
-      ${!S.set.ai ? '<div class="note">Damit jede Aufnahme automatisch zusammengefasst wird, richte einmal die lokale KI ein. <button class="ghost" data-a="tab" data-t="set">Einrichten</button></div>' : ''}
-      <details class="wr" ${S.draft ? 'open' : ''}><summary>Stattdessen schreiben</summary>
-      <form data-f="entry" class="write"><textarea id="draft" aria-label="Eintrag schreiben" placeholder="Was beschäftigt dich heute?">${esc(S.draft)}</textarea>
+  <section class="page hero2">
+    <p class="date">${fD(today(), { weekday: 'long', day: 'numeric', month: 'long' })}</p>
+    ${canRec ? `<button class="mic ${recOn ? 'on' : ''}" data-a="rec" aria-label="${recOn ? 'Aufnahme beenden' : 'Sprachnotiz aufnehmen'}">${recOn ? ICON.stop : ICON.mic}</button>
+    <p class="rect" id="rect">${recOn ? 'Aufnahme läuft …' : 'Tippen und erzählen'}</p>
+    <p class="hint">${recOn ? 'Tippen: fertig · Doppeltippen: fertig + Rückfragen' : ''}</p>` : '<p class="hint">Sprachaufnahme geht in diesem Browser nicht. Nutze die Diktiertaste deiner Tastatur.</p>'}
+    <details class="wr" ${S.draft || !canRec ? 'open' : ''}><summary>oder schreiben</summary>
+      <form data-f="entry" class="write"><textarea id="draft" aria-label="Eintrag schreiben" placeholder="Was beschäftigt dich?">${esc(S.draft)}</textarea>
       <div class="row"><button class="btn">Eintragen</button></div></form></details>
-    </div>
-    ${latest ? `<div class="latest">${entryCard(latest)}</div>` : ''}
   </section>
-  <div class="cols"><div>
-    ${rest.length ? `<section class="sec"><h2>Frühere Einträge</h2>${rest.map(entryCard).join('')}</section>` : ''}
-    <section class="sec"><h2>Daily Log</h2>
-      <ul class="bl">${L.items.map(it => logItem(it, key)).join('') || '<li class="muted small" style="border:0">Kurze Stichpunkte: Aufgaben, Termine, Notizen.</li>'}</ul>
-      <form data-f="log" class="addf" style="flex-wrap:wrap"><div class="types" role="group" aria-label="Art">${[['task', '•', 'Aufgabe'], ['event', '○', 'Termin'], ['note', '–', 'Notiz']].map(([k, g, l]) => `<button type="button" data-a="lt" data-v="${k}" aria-pressed="${ui.lt === k}" title="${l}" aria-label="${l}">${g}</button>`).join('')}</div>
-      <input type="text" id="logtxt" placeholder="Neuer Stichpunkt" autocomplete="off"><button class="btn">+</button></form>
-      <p class="legend"><b>•</b> Aufgabe <b>×</b> erledigt <b>&gt;</b> verschoben <b>○</b> Termin <b>–</b> Notiz</p>
-      <h3>Stimmung</h3><div class="row">${['mies', 'naja', 'okay', 'gut', 'super'].map((w, i) => `<button class="ghost" data-a="mood" data-v="${i + 1}" aria-pressed="${L.mood === i + 1}" style="${L.mood === i + 1 ? 'background:var(--hi);color:var(--hink);border-color:var(--hink)' : ''}">${w}</button>`).join('')}</div>
-    </section>
-  </div><div>
-    <section class="sec"><h2>Routinen</h2>${active.length ? active.map(r => habRow(r, key)).join('') : '<p class="empty">Noch keine Routinen.</p><button class="btn alt" data-a="tab" data-t="tracker">Routine anlegen</button>'}</section>
-    ${ch.length ? `<section class="sec"><h2>Challenges</h2>${ch.map(c => { const n = Math.round((day - pd(c.start)) / 864e5) + 1; const on = !!c.done[key]; return `<div class="hab"><button class="chk ${on ? 'on' : ''}" data-a="cchk" data-c="${c.id}" data-d="${key}" aria-pressed="${on}" aria-label="${esc(c.name)} erledigt">${on ? ICON.check : ''}</button><span class="n">${esc(c.name)}<span class="m">Tag ${n} von ${c.days} · ${Object.keys(c.done).length} geschafft</span></span></div>`; }).join('')}</section>` : ''}
-    <section class="sec"><h2>Wochenziele</h2>${checkin()}${wg.length ? `<ul class="bl">${wg.map(goalItem).join('')}</ul>` : '<p class="empty">Keine Ziele für diese Woche.</p>'}<button class="ghost" data-a="gotoGoals" data-s="w">Ziele bearbeiten</button></section>
-  </div></div>`;
+  ${latest ? `<section class="page">${entryMini(latest)}</section>` : ''}
+  ${ask ? `<section class="page ask"><p><b>In den Kalender übernehmen?</b><br>${esc(ask.text)} · ${whenLabel(when(ask))}</p>
+    ${ui.tcal === ask.id ? calForm(ask) : `<div class="row"><button class="btn hi" data-a="tcal2" data-id="${ask.id}">Ja</button><button class="ghost" data-a="tcalno" data-id="${ask.id}">Nein</button></div>`}</section>` : ''}
+  <section class="page"><h2>Aufgaben</h2>
+    <ul class="todo">${open.map(todoRow).join('') || '<li class="empty">Noch nichts zu tun. Erzähl einfach, was ansteht.</li>'}</ul>
+    <form data-f="todo" class="addf line"><input type="text" id="todo-n" placeholder="Aufgabe hinzufügen" autocomplete="off" aria-label="Aufgabe hinzufügen"><button class="ghost" aria-label="Hinzufügen">+</button></form>
+    ${done.length ? `<details class="donebox"><summary>Erledigt (${done.length})</summary><ul class="todo">${done.map(todoRow).join('')}</ul></details>` : ''}
+  </section>`;
+}
+const when = t => t.at ? { d: new Date(t.at), hasTime: !!t.hasTime } : null;
+function todoRow(t) {
+  const w = when(t), i = S.todos.filter(x => !x.done).indexOf(t), n = S.todos.filter(x => !x.done).length;
+  return `<li class="${t.done ? 'x' : ''}"><button class="sig" data-a="tdone" data-id="${t.id}" aria-label="${t.done ? 'Wieder öffnen' : 'Erledigt'}">${t.done ? '×' : '•'}</button>
+  <span class="t">${esc(t.text)}${w ? ` <span class="when">${whenLabel(w)}${t.cal === 'yes' ? ' · im Kalender' : ''}</span>` : ''}</span>
+  ${!t.done ? `<button class="mini" data-a="tup" data-id="${t.id}" aria-label="Nach oben" ${i === 0 ? 'disabled' : ''}>↑</button><button class="mini" data-a="tdn" data-id="${t.id}" aria-label="Nach unten" ${i === n - 1 ? 'disabled' : ''}>↓</button>` : ''}
+  ${w && !t.done && t.cal ? `<button class="mini" data-a="tcal2" data-id="${t.id}" aria-label="In den Kalender">${ICON.today}</button>` : ''}
+  <button class="mini" data-a="tdel" data-id="${t.id}" aria-label="Streichen">✕</button></li>
+  ${ui.tcal === t.id && t.cal ? `<li class="calrow">${calForm(t)}</li>` : ''}`;
+}
+function calForm(t) {
+  const w = when(t);
+  return `<form data-f="tcal2" data-id="${t.id}" class="calf"><input type="text" id="tc2-n" value="${esc(t.text)}" aria-label="Titel">
+  <input type="date" id="tc2-d" value="${ymd(w.d)}" aria-label="Datum"><input type="time" id="tc2-t" value="${pad(w.d.getHours())}:${pad(w.d.getMinutes())}" aria-label="Uhrzeit">
+  <select id="tc2-a" aria-label="Erinnerung"><option value="0">Erinnerung zur Startzeit</option><option value="15" selected>15 Min vorher</option><option value="60">1 Std vorher</option><option value="1440">1 Tag vorher</option></select>
+  <div class="row"><button class="btn hi">Eintragen</button><button type="button" class="ghost" data-a="tcalx">Abbrechen</button></div></form>`;
+}
+function entryMini(e) {
+  const busy = ui.busy[e.id];
+  return `<article class="entry mini-e" id="e-${e.id}"><header><time>${hm(e.ts)}</time>
+    ${e.audio ? `<button class="ghost" data-a="play" data-id="${e.id}">${ui.play === e.id ? '■ Stopp' : '▶ anhören'}</button>` : ''}
+    ${busy ? `<span class="busy">${esc(busy)}</span>` : ''}</header>
+    ${busy === 'Fasse zusammen …' ? `<p class="txt muted" id="live-${e.id}">${esc(ui.live[e.id] || '')}</p>` : ''}
+    ${e.points?.length ? `<ul class="pts">${e.points.map(x => `<li>${esc(x)}</li>`).join('')}</ul>` : e.sum ? `<p>${esc(e.sum)}</p>` : (!busy && e.text ? `<p class="txt">${esc(e.text)}</p>` : '')}
+    ${e.next?.length ? `<p class="lbl">Vorschläge</p><ul class="next">${e.next.map((t, i) => `<li><span>→ ${esc(t)}</span><button class="ghost" data-a="n2t" data-id="${e.id}" data-i="${i}">+ Aufgabe</button></li>`).join('')}</ul>` : ''}
+    ${!S.set.ai && !busy && !e.sum ? '<p class="hint">Automatische Zusammenfassung: in den Einstellungen die lokale KI einschalten.</p>' : ''}
+    <div class="acts">${e.text ? `<button class="ghost" data-a="talk" data-id="${e.id}" ${busy ? 'disabled' : ''}>${ui.talk === e.id ? 'Dialog schließen' : 'Weiter darüber sprechen'}</button>` : ''}
+    ${e.text && e.sum ? `<details><summary>Volltext</summary><p class="txt">${esc(e.text)}</p></details>` : ''}</div>
+    ${ui.talk === e.id ? talkPanel(e) : ''}</article>`;
+}
+// ---- Planen: Ziele, Routinen, Challenges ----
+function vPlan() {
+  const ps = ui.ps || 'ziele';
+  return `<div class="seg" role="group" aria-label="Bereich">${[['ziele', 'Ziele'], ['tracker', 'Routinen'], ['chall', 'Challenges']].map(([k, l]) => `<button data-a="ps" data-v="${k}" aria-pressed="${ps === k}">${l}</button>`).join('')}</div>
+  ${ps === 'ziele' ? checkin() + vZiele() : ps === 'tracker' ? vTracker() : vChall()}`;
+}
+// ---- Einmalige Einrichtung ----
+function vSetup() {
+  const g = AI.st.gpu;
+  return `<section class="page"><h1>Willkommen${META.user ? ', ' + esc(META.user) : ''}</h1>
+  <p>Einmal kurz einrichten. Alles kannst du später in den Einstellungen ändern.</p>
+  <h2>Lokale KI</h2>
+  <p>Damit deine Sprachnotizen automatisch zu Text, Stichpunkten und Aufgaben werden. Läuft nur auf deinem Handy.</p>
+  ${g && !g.ok ? '<p class="note">Dein Browser kann keine Zusammenfassung (kein WebGPU). Die Spracherkennung klappt trotzdem.</p>' : ''}
+  ${Object.entries(AI.MODELS).map(([k, m]) => `<label class="opt"><input type="radio" name="model" value="${k}" data-a="setmodel" ${S.set.model === k ? 'checked' : ''}><span><b>${m.label} · ${m.size}</b><span class="muted small">${m.hint}${k === S.set.model ? ' · empfohlen' : ''}</span></span></label>`).join('')}
+  <div class="row"><button class="btn hi" data-a="setupgo">Herunterladen (im WLAN)</button><button class="ghost" data-a="setupskip">Später</button></div>
+  ${ui.bioAv && !ui.bio ? `<h2>${BIO_NAME}</h2><p>Statt Passwort beim Öffnen.</p>${pendingPw ? `<button class="btn alt" data-a="setupbio">${BIO_NAME} einschalten</button>` : '<p class="muted small">Einschalten kannst du das in den Einstellungen.</p>'}` : ''}
+  </section>`;
 }
 function checkin() {
   // Ziel-Check: offene Ziele aus abgelaufenen Perioden
@@ -695,11 +729,7 @@ function vSet() {
   <h3>Spracherkennung (Whisper)</h3>
   ${Object.entries(AI.STT).map(([k, m]) => `<label class="opt"><input type="radio" name="stt" value="${k}" data-a="setstt" ${S.set.stt === k ? 'checked' : ''}><span><b>${m.label} · ${m.size}</b></span></label>`).join('')}
   <h3>Status</h3>
-  <p>Spracherkennung: <b>${{ off: 'nicht geladen', loading: 'lädt …', ready: 'bereit', error: 'Fehler' }[a.stt]}</b></p>
-  ${a.stt === 'loading' ? `<div class="prog"><i style="width:${pct(a.sttP)}%"></i></div><p class="small muted">${pct(a.sttP)} %</p>` : ''}
-  <p>Sprachmodell: <b>${{ off: 'nicht geladen', loading: 'lädt …', ready: 'bereit', error: 'Fehler' }[a.llm]}</b></p>
-  ${a.llm === 'loading' ? `<div class="prog"><i style="width:${pct(a.llmP)}%"></i></div><p class="small muted">${esc(a.llmText)}</p>` : ''}
-  ${a.err ? `<div class="note err">${esc(a.err)}</div>` : ''}
+  <div id="ai-status">${aiStatus()}</div>
   <div class="row"><button class="btn hi" data-a="aiload">${S.set.ai ? 'KI jetzt starten' : 'KI herunterladen & einrichten'}</button>${S.set.ai ? '<button class="ghost" data-a="aidel">Modelle vom Gerät löschen</button>' : ''}</div>
   <p class="small muted">Einmaliger Download im WLAN empfohlen. Danach starten die Modelle offline aus dem Gerätespeicher, das dauert bei jedem App-Start ein paar Sekunden.</p>
   <label class="opt"><input type="checkbox" data-a="setauto" data-k="autoStt" ${S.set.autoStt ? 'checked' : ''}><span><b>Aufnahmen automatisch in Text umwandeln</b></span></label>
@@ -712,6 +742,7 @@ function vSet() {
   <h3>Passwort ändern</h3>
   <form data-f="pw" class="rtf" style="grid-template-columns:minmax(0,1fr)"><input type="password" id="pw-old" placeholder="Aktuelles Passwort" autocomplete="current-password"><input type="password" id="pw-new" placeholder="Neues Passwort (mind. 8 Zeichen)" autocomplete="new-password"><div><button class="btn alt">Ändern</button></div></form>
   </section>
+  <section class="sec"><h2>Abmelden</h2><p>Beim nächsten Öffnen brauchst du dann dein Passwort${'' }.</p><button class="btn alt" data-a="lock">Abmelden</button></section>
   <section class="sec"><h2>Alles löschen</h2><p>Löscht Tagebuch, Aufnahmen und Ziele unwiderruflich von diesem Gerät.</p>
   <button class="btn warn" data-a="wipe">${ui.sure === 'wipe' ? 'Wirklich alles löschen? Nochmal tippen' : 'Alles löschen'}</button></section>`;
 }
@@ -745,7 +776,7 @@ function renderLock() {
   </div></div>`;
   setTimeout(() => { const u = $('#un'); (u && !u.value ? u : $('#pu,#p1,#pi'))?.focus(); }, 30);
 }
-let lockUser = '', remember = true;
+let lockUser = '', remember = true, pendingPw = '';
 const rememberBox = () => `<label class="opt" style="margin:0"><input type="checkbox" id="remember" ${remember ? 'checked' : ''}><span><b>Auf diesem Gerät angemeldet bleiben</b><span class="muted small">Du musst dich nicht jedes Mal neu anmelden. Abmelden geht oben über das Schloss.</span></span></label>`;
 // Passwort im Passwortmanager des Handys speichern (Chrome/Android: Google Passwortmanager; iPhone: Schlüsselbund über das Formular)
 async function storeCred(user, pw) {
@@ -759,12 +790,10 @@ async function enter() {
   try { navigator.storage?.persist?.(); } catch {}
   idb.get('kv', 'bio').then(b => { ui.bio = !!b; return bioAvailable(); }).then(v => { ui.bioAv = v; if (ui.tab === 'set') renderSoft(); }).catch(() => {});
   AI.gpuInfo().then(() => ui.tab === 'set' && renderSoft());
-  if (crashed && S.set.model === crashed) { ui.tab = 'set'; }
   render();
   if (crashed && S.set.model === crashed) toast('Das KI-Modell war zu groß für dein Handy. Wähl ein kleineres.');
   if (S.set.ai && S.set.autoStt && canRec) AI.loadSTT(S.set.stt).catch(() => {});
   // Sprachmodell im Hintergrund vorladen, damit die Zusammenfassung direkt nach der Aufnahme kommt
-  if (S.set.ai && S.set.autoSum && !crashed) setTimeout(() => AI.gpuInfo().then(g => g.ok && KEY && startLLM().catch(() => {})), 1500);
   if (location.hostname === 'localhost') window.__t = { get S() { return S; }, render, mut };
 }
 async function doBio() {
@@ -817,7 +846,7 @@ document.addEventListener('click', async ev => {
   if (a !== 'wipe') ui.sure = null;
   const E = id => S.entries.find(x => x.id === id), G = id => S.goals.find(x => x.id === id);
   switch (a) {
-    case 'tab': ui.tab = D.t; ui.edit = null; window.scrollTo(0, 0); render(); if (D.t === 'set') AI.gpuInfo().then(render); break;
+    case 'tab': if (['ziele', 'tracker', 'chall'].includes(D.t)) { ui.ps = D.t; D.t = 'plan'; } ui.tab = D.t; ui.edit = null; window.scrollTo(0, 0); render(); if (D.t === 'set') AI.gpuInfo().then(render); break;
     case 'lock': lock(); break;
     case 'undo': if (undo.length) { S = JSON.parse(undo.pop()); save(); render(); toast('Rückgängig gemacht'); } break;
     case 'day': ui.d = D.v === '0' ? 0 : Math.min(0, ui.d + +D.v); render(); break;
@@ -831,7 +860,7 @@ document.addEventListener('click', async ev => {
     case 'lmig': mut(() => { const L = S.log[D.d], it = L?.items.find(x => x.id === D.i); if (!it) return; it.done = 'mig'; const nk = ymd(addD(pd(D.d), 1)); const N = S.log[nk] || (S.log[nk] = { items: [], mood: 0 }); N.items.push({ id: uid(), t: 'task', text: it.text, done: false }); }); toast('Auf morgen verschoben'); break;
     case 'mood': mut(() => { const k = ymd(addD(today(), ui.d)); const L = S.log[k] || (S.log[k] = { items: [], mood: 0 }); L.mood = L.mood === +D.v ? 0 : +D.v; }); break;
     case 'play': play(D.id); break;
-    case 'stt': if (!S.set.ai) { ui.tab = 'set'; render(); toast('Richte zuerst die lokale KI ein.'); } else runSTT(D.id); break;
+    case 'stt': if (!S.set.ai) toast('Schalte die lokale KI in den Einstellungen ein.'); else runSTT(D.id); break;
     case 'sum': runSum(D.id); break;
     case 'talk': if (ui.talk === D.id) { ui.talk = null; render(); } else { ui.talk = D.id; render(); const e = E(D.id); if (e && !e.chat.length) talkStep(D.id); } break;
     case 'ins': runInsight(D.id); break;
@@ -843,7 +872,22 @@ document.addEventListener('click', async ev => {
     case 't2l': { const e = E(D.id), t = e?.[D.k || 'tasks']?.[+D.i]; if (t) { mut(() => { const k = ymd(today()); const L = S.log[k] || (S.log[k] = { items: [], mood: 0 }); L.items.push({ id: uid(), t: 'task', text: t, done: false }); }); toast('Im Daily Log von heute'); } break; }
     case 'tcal': ui.tcal = ui.tcal === D.c ? null : D.c; render(); break;
     case 'tcalx': ui.tcal = null; render(); break;
-    case 'gotoGoals': ui.tab = 'ziele'; ui.gs = D.s; ui.go = +(D.o || 0); window.scrollTo(0, 0); render(); break;
+    case 'ps': ui.ps = D.v; render(); break;
+    case 'tdone': mut(() => { const t = S.todos.find(x => x.id === D.id); if (t) { t.done = !t.done; if (t.done) { S.todos = S.todos.filter(x => x !== t); S.todos.push(t); } } }); break;
+    case 'tdel': mut(() => { S.todos = S.todos.filter(x => x.id !== D.id); }); toast('Gestrichen — Rückgängig oben möglich'); break;
+    case 'tup': case 'tdn': mut(() => {
+      const open = S.todos.filter(x => !x.done), i = open.findIndex(x => x.id === D.id), j = a === 'tup' ? i - 1 : i + 1;
+      if (i < 0 || j < 0 || j >= open.length) return; [open[i], open[j]] = [open[j], open[i]];
+      S.todos = [...open, ...S.todos.filter(x => x.done)]; }); break;
+    case 'tcal2': ui.tcal = D.id; render(); break;
+    case 'tcalno': mut(() => { const t = S.todos.find(x => x.id === D.id); if (t) t.cal = 'no'; }); break;
+    case 'n2t': { const e = E(D.id), t = e?.next?.[+D.i]; if (t) { mut(() => S.todos.push(mkTodo(t, e.ts, e.id))); toast('Zu deinen Aufgaben hinzugefügt'); } break; }
+    case 'setupgo': S.set.onboarded = true; S.set.ai = true; save(); ui.tab = 'heute'; render();
+      AI.loadSTT(S.set.stt).catch(() => {}); AI.gpuInfo().then(g => g.ok && startLLM().catch(() => {}));
+      toast('Die KI lädt im Hintergrund. Den Fortschritt siehst du oben.'); break;
+    case 'setupskip': S.set.onboarded = true; save(); ui.tab = 'heute'; render(); break;
+    case 'setupbio': try { await bioEnable(pendingPw); ui.bio = true; pendingPw = ''; render(); toast(BIO_NAME + ' ist eingerichtet'); } catch (e) { toast(e?.name === 'NotAllowedError' ? 'Abgebrochen.' : 'Ging nicht: ' + (e.message || e.name)); } break;
+    case 'gotoGoals': ui.tab = 'plan'; ui.ps = 'ziele'; ui.gs = D.s; ui.go = +(D.o || 0); window.scrollTo(0, 0); render(); break;
     case 'gs': ui.gs = D.v; ui.go = 0; render(); break;
     case 'go': ui.go = D.v === '0' ? 0 : ui.go + +D.v; render(); break;
     case 'gtog': mut(() => { const g = G(D.id); if (g) g.status = g.status === 'done' ? 'open' : g.status === 'open' ? 'done' : g.status; }); break;
@@ -866,7 +910,7 @@ document.addEventListener('click', async ev => {
       download(`Challenge ${fileSafe(c.name)}.ics`, ics({ title: c.name, desc: `Challenge: ${c.days} Tage`, start: st, mins: 15, rrule: `FREQ=DAILY;COUNT=${c.days}` }), 'text/calendar'); toast('Termin-Datei geladen.'); break; }
     case 'aiload': S.set.ai = true; save(); render();
       AI.loadSTT(S.set.stt).catch(() => {});
-      AI.gpuInfo().then(g => g.ok && startLLM());
+      AI.gpuInfo().then(g => g.ok && startLLM().catch(() => {}));
       break;
     case 'biooff': await idb.del('kv', 'bio'); if (remember) await keepSession(true); ui.bio = false; render(); toast(BIO_NAME + ' ausgeschaltet'); break;
     case 'aidel': await AI.deleteModels(); S.set.ai = false; save(); render(); toast('Modelle gelöscht'); break;
@@ -898,9 +942,12 @@ document.addEventListener('input', ev => {
 document.addEventListener('submit', async ev => {
   const f = ev.target.closest('form[data-f]'); if (!f) return;
   ev.preventDefault();
-  const k = f.dataset.f, v = id => ($('#' + id)?.value || '').trim();
+  const vals = {}; for (const el of f.elements) if (el.id) vals[el.id] = el.type === 'checkbox' ? el.checked : el.value;
+  const val = id => vals[id] ?? '', v = id => String(vals[id] ?? '').trim();
+  f.reset(); for (const el of f.elements) if (el.id) keep.delete(el.id);
+  const k = f.dataset.f;
   if (k === 'create') {
-    const user = v('un'), p1 = $('#p1').value, p2 = $('#p2').value; lockUser = user; remember = $('#remember')?.checked ?? true;
+    const user = v('un'), p1 = val('p1'), p2 = val('p2'); lockUser = user; remember = (vals.remember ?? true);
     if (!user) { lockErr = 'Bitte einen Benutzernamen eingeben.'; return renderLock(); }
     if (p1.length < 8) { lockErr = 'Mindestens 8 Zeichen.'; return renderLock(); }
     if (p1 !== p2) { lockErr = 'Die Passwörter stimmen nicht überein.'; return renderLock(); }
@@ -911,11 +958,11 @@ document.addEventListener('submit', async ev => {
     await idb.set('kv', 'meta', META);
     S = blank(); if (/iPhone|iPad|iPod/.test(navigator.userAgent)) S.set.model = 'light';
     await idb.set('kv', 'state', await sealJSON(S));
-    await keepSession(remember); storeCred(user, p1);
+    await keepSession(remember); storeCred(user, p1); pendingPw = p1;
     return enter();
   }
   if (k === 'unlock') {
-    const user = v('un'), pw = $('#pu').value; lockUser = user; remember = $('#remember')?.checked ?? true;
+    const user = v('un'), pw = val('pu'); lockUser = user; remember = (vals.remember ?? true);
     if (META.user && user.toLowerCase() !== META.user.toLowerCase()) { lockErr = 'Benutzername oder Passwort stimmt nicht.'; return renderLock(); }
     lockBusy = true; lockErr = ''; renderLock();
     try {
@@ -931,7 +978,7 @@ document.addEventListener('submit', async ev => {
     } catch { KEY = null; lockBusy = false; lockErr = 'Benutzername oder Passwort stimmt nicht.'; return renderLock(); }
   }
   if (k === 'import') {
-    const pw = $('#pi').value; lockBusy = true; renderLock();
+    const pw = val('pi'); lockBusy = true; renderLock();
     try { await importBackup(pw); await idb.del('kv', 'bio'); await keepSession(true); toast('Backup eingespielt'); return enter(); }
     catch { lockBusy = false; lockErr = 'Falsches Passwort oder beschädigtes Backup.'; return renderLock(); }
   }
@@ -946,7 +993,7 @@ document.addEventListener('submit', async ev => {
     mut(() => { const key = ymd(addD(today(), ui.d)); const L = S.log[key] || (S.log[key] = { items: [], mood: 0 }); L.items.push({ id: uid(), t: ui.lt, text: t, done: false }); });
     $('#logtxt')?.focus();
   } else if (k === 'edit') {
-    const e = S.entries.find(x => x.id === f.dataset.id); const t = $('#edtxt').value.trim();
+    const e = S.entries.find(x => x.id === f.dataset.id); const t = val('edtxt').trim();
     mut(() => { if (e) { e.text = t; } ui.edit = null; });
   } else if (k === 'talk') {
     const e = S.entries.find(x => x.id === f.dataset.id); const t = v('talkin'); if (!e || !t || ui.busy[e.id]) return;
@@ -964,24 +1011,34 @@ document.addEventListener('submit', async ev => {
     ui.cal = null; render(); toast('Termin-Datei geladen — öffne sie, um sie in deinen Kalender zu übernehmen.');
   } else if (k === 'rt') {
     const n = v('rt-n'); if (!n) return;
-    mut(() => S.routines.push({ id: uid(), name: n, target: +$('#rt-t').value }));
+    mut(() => S.routines.push({ id: uid(), name: n, target: +val('rt-t') }));
   } else if (k === 'rte') {
     const r = S.routines.find(x => x.id === f.dataset.id); const n = v('rte-n'); if (!r || !n) return;
-    mut(() => { r.name = n; r.target = +$('#rte-t').value; r.time = v('rte-h'); ui.rtedit = null; });
+    mut(() => { r.name = n; r.target = +val('rte-t'); r.time = v('rte-h'); ui.rtedit = null; });
   } else if (k === 'ch') {
     const n = v('ch-n'); if (!n) return;
-    mut(() => S.challenges.push({ id: uid(), name: n, days: +$('#ch-d').value, start: v('ch-s') || ymd(today()), why: v('ch-w'), done: {} }));
+    mut(() => S.challenges.push({ id: uid(), name: n, days: +val('ch-d'), start: v('ch-s') || ymd(today()), why: v('ch-w'), done: {} }));
   } else if (k === 'tcal') {
     const d = v('tc-d'), tm = v('tc-t') || '09:00', title = v('tc-n'); if (!d || !title) return;
     const st = pd(d); const [h, mi] = tm.split(':').map(Number); st.setHours(h, mi);
-    download(`${fileSafe(title)}.ics`, ics({ title, desc: 'Aus deinem Bullet Journal', start: st, mins: 30, alarm: +$('#tc-a').value }), 'text/calendar');
+    download(`${fileSafe(title)}.ics`, ics({ title, desc: 'Aus deinem Bullet Journal', start: st, mins: 30, alarm: +val('tc-a') }), 'text/calendar');
     ui.tcal = null; render(); toast('Öffne die Termin-Datei, dann übernimmt dein Kalender den Termin.');
+  } else if (k === 'todo') {
+    const t = v('todo-n'); if (!t) return;
+    mut(() => S.todos.push(mkTodo(t)));
+    $('#todo-n')?.focus();
+  } else if (k === 'tcal2') {
+    const t = S.todos.find(x => x.id === f.dataset.id); const d = v('tc2-d'), tm = v('tc2-t') || '09:00', title = v('tc2-n'); if (!t || !d || !title) return;
+    const st = pd(d); const [h, mi] = tm.split(':').map(Number); st.setHours(h, mi);
+    download(`${fileSafe(title)}.ics`, ics({ title, desc: 'Aus deinem Bullet Journal', start: st, mins: 30, alarm: +val('tc2-a') }), 'text/calendar');
+    ui.tcal = null; mut(() => { t.cal = 'yes'; t.text = title; t.at = st.getTime(); t.hasTime = true; });
+    toast('Öffne die Termin-Datei, dann übernimmt dein Kalender den Termin.');
   } else if (k === 'bioon') {
-    const pw = $('#bio-pw').value; if (!pw) return;
+    const pw = val('bio-pw'); if (!pw) return;
     try { await bioEnable(pw); ui.bio = true; render(); toast(BIO_NAME + ' ist eingerichtet'); }
     catch (e) { toast(e?.name === 'OperationError' ? 'Passwort stimmt nicht.' : e?.name === 'NotAllowedError' ? 'Abgebrochen.' : 'Einrichten fehlgeschlagen: ' + (e.message || e.name)); }
   } else if (k === 'pw') {
-    const o = $('#pw-old').value, n = $('#pw-new').value;
+    const o = val('pw-old'), n = val('pw-new');
     if (n.length < 8) return toast('Neues Passwort: mindestens 8 Zeichen.');
     try { const kOld = await derive(o, META.salt, META.iter || ITER); await unseal(META.check, kOld); } catch { return toast('Aktuelles Passwort stimmt nicht.'); }
     setStatus('Verschlüssele neu …');
@@ -998,7 +1055,28 @@ document.addEventListener('submit', async ev => {
   }
 });
 
-AI.on(() => { if (KEY && (ui.tab === 'set')) renderSoft(); });
+function aiStatus() {
+  const a = AI.st, pct = x => Math.round((x || 0) * 100), L = { off: 'nicht geladen', loading: 'lädt …', ready: 'bereit', error: 'Fehler' };
+  return `<p>Spracherkennung: <b>${L[a.stt]}</b></p>
+  ${a.stt === 'loading' ? `<div class="prog"><i style="width:${pct(a.sttP)}%"></i></div><p class="small muted">${pct(a.sttP)} %</p>` : ''}
+  <p>Sprachmodell: <b>${L[a.llm]}</b></p>
+  ${a.llm === 'loading' ? `<div class="prog"><i style="width:${pct(a.llmP)}%"></i></div><p class="small muted">${esc(a.llmText)}</p>` : ''}
+  ${a.err ? `<div class="note err">${esc(a.err)}</div>` : ''}`;
+}
+function aiMini() {
+  const a = AI.st;
+  if (a.stt === 'loading') return `Spracherkennung lädt ${Math.round(a.sttP * 100)} %`;
+  if (a.llm === 'loading') return `KI lädt ${Math.round(a.llmP * 100)} %`;
+  if (a.llm === 'error' || a.stt === 'error') return 'KI: Fehler, siehe Einstellungen';
+  return '';
+}
+let lastAi = '';
+AI.on(() => {
+  if (!KEY) return;
+  const st = $('#st'); if (st) st.textContent = aiMini();
+  const box = $('#ai-status'); if (box) box.innerHTML = aiStatus();
+  const sig = AI.st.llm + AI.st.stt; if (sig !== lastAi) { lastAi = sig; if (ui.tab === 'set' && !box) renderSoft(); }
+});
 
 // Automatisch sperren, wenn die App länger im Hintergrund war
 let hiddenAt = 0;

@@ -214,3 +214,65 @@ table.grid{border-collapse:separate;border-spacing:3px;width:100%}
 .tasks li{flex-wrap:wrap;padding:8px 0;border-bottom:1px solid color-mix(in srgb,currentColor 15%,transparent)}
 .tasks li:last-child{border-bottom:0}
 .tasks li>span{flex:1 1 100%}
+
+/* ===== Bullet-Journal-Look: Tinte auf Punktraster, kein Kartenrahmen ===== */
+.narrow{max-width:720px}
+.top{background:color-mix(in srgb,var(--bg) 88%,transparent);border-bottom:1px solid var(--line)}
+.icon{border:0;background:transparent}
+.icon:hover{background:var(--soft)}
+.st{font-size:13px}
+nav.bottom{border-top:1px solid var(--line)!important}
+.sec,.page{background:transparent;border:0;border-radius:0;padding:6px 0 26px;margin:0;box-shadow:none}
+.page+.page,.sec+.sec{border-top:1px dashed var(--line);padding-top:22px}
+h2{display:inline-block;font-size:34px;margin-bottom:12px;background:linear-gradient(transparent 62%,color-mix(in srgb,var(--hi) 75%,transparent) 62%,color-mix(in srgb,var(--hi) 75%,transparent) 90%,transparent 90%);padding:0 4px}
+h3{font-size:26px}
+.ghost{border:0;background:transparent;color:var(--mute);text-decoration:underline;text-decoration-style:dotted;text-underline-offset:4px;padding:6px 8px;font-weight:600}
+.ghost:hover{color:var(--ink);border:0}
+.btn{border-radius:999px}
+.btn.alt{background:transparent}
+input[type=text],input[type=password],input[type=search],input[type=date],input[type=time],select,textarea{background:color-mix(in srgb,var(--bg) 80%,transparent);border-width:1px}
+.note{background:transparent;border-left-width:3px}
+
+/* Startseite */
+.hero2{display:flex;flex-direction:column;align-items:center;text-align:center;padding-top:18px}
+.hero2 .date{font-family:var(--hand);font-size:30px;margin:0 0 18px;color:var(--ink)}
+.hero2 .mic{width:148px;height:148px;border:2px solid var(--ink);box-shadow:4px 4px 0 var(--ink)}
+.hero2 .mic svg{width:56px;height:56px}
+.hero2 .rect{margin-top:18px;font-size:30px}
+.hero2 .hint{font-size:14px;color:var(--mute);min-height:20px;margin:2px 0 0}
+.hero2 .wr{width:100%;text-align:left;margin-top:10px}
+.wr summary{font-family:var(--hand);font-size:22px;color:var(--mute);text-align:center;list-style:none}
+.wr summary::-webkit-details-marker{display:none}
+.mini-e header .busy{font-family:var(--hand);font-size:22px;color:var(--blue)}
+.mini-e{padding-top:0}
+.pts{list-style:none;padding:0;margin:8px 0}
+.pts li{position:relative;padding:4px 0 4px 26px;font-size:17px}
+.pts li::before{content:"–";position:absolute;left:4px;top:0;font-family:var(--hand);font-size:26px;color:var(--blue)}
+.lbl{font-family:var(--hand);font-size:24px;font-weight:700;margin:14px 0 2px}
+.next{list-style:none;padding:0;margin:0}
+.next li{display:flex;flex-wrap:wrap;align-items:baseline;gap:4px 8px;padding:4px 0}
+.next li span{flex:1 1 220px}
+.ask{border-top:0!important}
+.ask p{border-left:3px solid var(--hi);padding:4px 0 4px 12px}
+.todo{list-style:none;padding:0;margin:0}
+.todo li{display:flex;align-items:flex-start;gap:2px;padding:2px 0;border-bottom:1px dotted var(--line)}
+.todo li .t{flex:1;padding-top:8px;font-size:17px}
+.todo .when{display:inline-block;font-size:13px;color:var(--blue);font-weight:600}
+.todo li.x .t{color:var(--mute);text-decoration:line-through}
+.todo li.calrow{display:block;border:0}
+.todo .mini:disabled{opacity:.25}
+.addf.line input{border:0;border-bottom:1px dashed var(--line);border-radius:0;background:transparent;padding-left:44px}
+.donebox summary{margin-top:12px}
+.calf{display:grid;gap:8px;grid-template-columns:1fr 1fr;padding:8px 0}
+.calf input[type=text],.calf select,.calf .row{grid-column:1/-1}
+.talk{background:transparent;border:0;border-left:2px solid var(--ink);border-radius:0;padding:4px 0 4px 14px}
+.msgs .assistant{background:transparent;padding-left:0}
+.msgs .user{background:transparent;color:var(--ink);border-right:3px solid var(--hi);border-radius:0;text-align:right}
+.entry{border-top:1px dashed var(--line)}
+.sum{background:transparent;padding:0}
+.nxt{background:transparent;border:0;color:inherit;padding:0}
+.seg{border-width:1px;border-radius:999px}
+.opt{border-width:1px;background:transparent}
+.lockcard{background:var(--bg);box-shadow:none;border:0}
+main.narrow:first-child{padding-top:calc(28px + env(safe-area-inset-top))}
+.pts li::before{content:"–";font-family:var(--sans);font-size:18px;top:4px;font-weight:700}
