@@ -325,8 +325,13 @@ function startLLM() {
   p.then(() => { try { localStorage.removeItem(TRY); } catch {} }, () => { try { localStorage.removeItem(TRY); } catch {} });
   return p;
 }
-let crashed = null;
+let crashed = null, safeMode = false;
 try { crashed = localStorage.getItem(TRY); localStorage.removeItem(TRY); } catch {}
+// Absturz-Schleife erkennen: mehr als 3 Starts in 2 Minuten
+try {
+  const now = Date.now(), boots = JSON.parse(localStorage.getItem('bujo.boots') || '[]').filter(t => now - t < 120000);
+  boots.push(now); localStorage.setItem('bujo.boots', JSON.stringify(boots)); safeMode = boots.length > 3;
+} catch {}
 async function runSTT(id, blob, opts = {}) {
   const e = S.entries.find(x => x.id === id); if (!e) return;
   ui.busy[id] = 'Wandle Sprache in Text um …'; renderSoft();
@@ -419,7 +424,8 @@ function speak(text) {
   const v = localVoices(); if (!v.length) return toast('Keine deutsche Offline-Stimme auf diesem Gerät gefunden.');
   const u = new SpeechSynthesisUtterance(text); u.lang = 'de-DE'; u.voice = v.find(x => x.name === S.set.voice) || v[0]; ss.speak(u);
 }
-window.speechSynthesis?.addEventListener?.('voiceschanged', () => KEY && renderSoft());
+let voicesSeen = 0;
+window.speechSynthesis?.addEventListener?.('voiceschanged', () => { if (!voicesSeen++ && KEY && ui.tab === 'set') renderSoft(); });
 
 // ---------------- Rendering ----------------
 const app = $('#app');
@@ -792,7 +798,7 @@ async function enter() {
   AI.gpuInfo().then(() => ui.tab === 'set' && renderSoft());
   render();
   if (crashed && S.set.model === crashed) toast('Das KI-Modell war zu groß für dein Handy. Wähl ein kleineres.');
-  if (S.set.ai && S.set.autoStt && canRec) AI.loadSTT(S.set.stt).catch(() => {});
+  if (safeMode) toast('Die App ist mehrmals neu gestartet. Die KI startet erst, wenn du sie brauchst.');
   // Sprachmodell im Hintergrund vorladen, damit die Zusammenfassung direkt nach der Aufnahme kommt
   if (location.hostname === 'localhost') window.__t = { get S() { return S; }, render, mut };
 }
@@ -873,6 +879,7 @@ document.addEventListener('click', async ev => {
     case 'tcal': ui.tcal = ui.tcal === D.c ? null : D.c; render(); break;
     case 'tcalx': ui.tcal = null; render(); break;
     case 'ps': ui.ps = D.v; render(); break;
+    case 'reload': location.reload(); break;
     case 'tdone': mut(() => { const t = S.todos.find(x => x.id === D.id); if (t) { t.done = !t.done; if (t.done) { S.todos = S.todos.filter(x => x !== t); S.todos.push(t); } } }); break;
     case 'tdel': mut(() => { S.todos = S.todos.filter(x => x.id !== D.id); }); toast('Gestrichen — Rückgängig oben möglich'); break;
     case 'tup': case 'tdn': mut(() => {
@@ -1087,7 +1094,7 @@ document.addEventListener('visibilitychange', () => {
 
 // ---------------- Start ----------------
 (async () => {
-  if ('serviceWorker' in navigator && location.protocol === 'https:') { navigator.serviceWorker.register('sw.js').catch(() => {}); const had = !!navigator.serviceWorker.controller; navigator.serviceWorker.addEventListener('controllerchange', () => { if (had && !rec) location.reload(); }); }
+  if ('serviceWorker' in navigator && location.protocol === 'https:') { navigator.serviceWorker.register('sw.js').catch(() => {}); const had = !!navigator.serviceWorker.controller; navigator.serviceWorker.addEventListener('controllerchange', () => { if (had) ui.update = true; const st = $('#st'); if (st && had) st.innerHTML = '<button class="ghost" data-a="reload">Neue Version: tippen</button>'; }); }
   try { META = await idb.get('kv', 'meta'); } catch (e) { app.innerHTML = '<p class="boot">Dieser Browser erlaubt keinen lokalen Speicher (privates Fenster?).</p>'; return; }
   lockMode = META ? 'unlock' : 'create';
   if (META) {
