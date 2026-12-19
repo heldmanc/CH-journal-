@@ -56,3 +56,7 @@ Die End-to-End-Tests nutzen ein simuliertes Mikrofon und eine simulierte KI (nur
 Anmeldung und Konto, Sprechen → Stichpunkte → Aufgaben, Kalenderfrage, Rückfragen-Dialog, Tagebuch,
 Ziele, Routinen, Challenges, Einstellungen, Verschlüsselung, Netzwerk-Abschottung, Stabilität und Darstellung.
 Auf GitHub laufen dieselben Tests bei jedem Push (Reiter „Actions“).
+
+## Fehler melden
+Einstellungen → Diagnose → „Fehlerbericht an Claude senden“ öffnet ein fertig ausgefülltes GitHub-Issue
+(nur Technik und Fehlermeldungen, keine Einträge). Nach einem Fehler fragt die App einmal von selbst nach.

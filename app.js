@@ -2,7 +2,7 @@
 // Alle Einträge liegen AES-256-verschlüsselt in IndexedDB auf diesem Gerät.
 // Der Schlüssel entsteht aus deinem Passwort und existiert nur im Arbeitsspeicher, solange die App entsperrt ist.
 import * as AI from './ai.js';
-import { extractTodos, sameTodo, isHallucination, isSilent, esc, pad, ymd, pd, addD, today, monday, isoW, mKey, dim, uid, MON, DOW, fD, hm, mmss, curPeriod, shiftP, pLabel, pShort, pEnd, SNAME, SNEXT, icsEsc, ics, fileSafe, WD, MN, NUMW, parseWhen, whenLabel, BYDAY } from './lib.js';
+import { VERSION, issueUrl, extractTodos, sameTodo, isHallucination, isSilent, esc, pad, ymd, pd, addD, today, monday, isoW, mKey, dim, uid, MON, DOW, fD, hm, mmss, curPeriod, shiftP, pLabel, pShort, pEnd, SNAME, SNEXT, icsEsc, ics, fileSafe, WD, MN, NUMW, parseWhen, whenLabel, BYDAY } from './lib.js';
 
 const $ = (s, r = document) => r.querySelector(s);
 const enc = new TextEncoder(), dec = new TextDecoder();
@@ -104,7 +104,7 @@ const ITER = 400000;
 
 // ---------------- Zustand ----------------
 let S = null, META = null;
-const ui = { live: {}, pipe: {}, tab: 'heute', d: 0, gs: 'w', go: 0, ts: 'w', to: 0, lt: 'task', q: '', edit: null, talk: null, cal: null, rtedit: null, sure: null, busy: {}, rec: null, play: null, dlg: null };
+const ui = { reportShownNow: true, live: {}, pipe: {}, tab: 'heute', d: 0, gs: 'w', go: 0, ts: 'w', to: 0, lt: 'task', q: '', edit: null, talk: null, cal: null, rtedit: null, sure: null, busy: {}, rec: null, play: null, dlg: null };
 const blank = () => ({ v: 1, todos: [], routines: [], checks: {}, goals: [], challenges: [], log: {}, entries: [], set: { ai: true, model: defaultModel(), stt: 'base', autoStt: true, autoSum: true, voice: '', v2: true, v3: true, keepAudio: false }, draft: '' });
 // Modell passend zum Gerät: Handys mit wenig Arbeitsspeicher bekommen das kleine Modell
 function defaultModel() {
@@ -176,11 +176,18 @@ const chatOf = e => memChat[e.id] || (memChat[e.id] = []);
 const mark = (k, v) => { try { v == null ? localStorage.removeItem(k) : localStorage.setItem(k, v); } catch {} };
 // Sichtbarer Verarbeitungsstand je Eintrag (stt, todo, ai: run | ok | err | skip | nogpu)
 const pipe = (id, p) => { ui.pipe[id] = { ...(ui.pipe[id] || {}), ...p }; renderSoft(); };
+// Fehlerberichte gehen als GitHub-Issue an dieses Repo (Claude liest sie dort)
+const REPO = 'heldmanc/CH-journal-';
+const reportUrl = () => issueUrl(REPO, `Diagnose ${VERSION}: ${diag.length ? diag[diag.length - 1].slice(20, 90) : 'Bericht'}`, '<!-- Automatischer Bericht aus der App. Enthält keine Einträge. Optional unten beschreiben, was passiert ist. -->\n\n```\n' + diagText() + '\n```\n\nWas ist passiert?\n');
 // Fehlerprotokoll für die Diagnose (nur Fehlermeldungen, nie Inhalte)
 const diag = (() => { try { return JSON.parse(localStorage.getItem('bujo.diag') || '[]'); } catch { return []; } })();
+// Nach neuen Fehlern einmal nachfragen (gemerkt wird nur die Anzahl schon gemeldeter Fehler)
+const reported = () => +(localStorage.getItem('bujo.reported') || 0);
+const reportPending = () => diag.length > reported() && !ui.reportShownNow;
+function reportDone() { try { localStorage.setItem('bujo.reported', String(diag.length)); } catch {} }
 function logErr(step, err) {
   diag.push(`${new Date().toISOString().slice(0, 19)} ${step}: ${String(err?.message || err).slice(0, 200)}`);
-  while (diag.length > 15) diag.shift();
+  while (diag.length > 15) { diag.shift(); try { localStorage.setItem('bujo.reported', String(Math.max(0, reported() - 1))); } catch {} }
   try { localStorage.setItem('bujo.diag', JSON.stringify(diag)); } catch {}
 }
 // Sofort nach der Aufnahme: Vorhaben aus dem Text als Aufgaben übernehmen (ohne KI).
@@ -502,6 +509,7 @@ function vHeute() {
       <form data-f="entry" class="write"><textarea id="draft" aria-label="Eintrag schreiben" placeholder="Was beschäftigt dich?">${esc(S.draft)}</textarea>
       <div class="row"><button class="btn">Eintragen</button></div></form></details>
   </section>
+  ${reportPending() ? `<p class="note err" id="reportask">Es gab einen Fehler. Fehlerbericht an Claude senden? <a class="ghost" href="${esc(reportUrl())}" target="_blank" rel="noopener noreferrer" data-a="reportyes">Ja, senden</a><button class="ghost" data-a="reportno">Nein</button></p>` : ''}
   <div id="ai-home">${aiHome()}</div>
   ${latest ? `<section class="page">${entryMini(latest)}</section>` : ''}
   ${ask ? `<section class="page ask"><p><b>In den Kalender übernehmen?</b><br>${esc(ask.text)} · ${whenLabel(when(ask))}</p>
@@ -764,7 +772,9 @@ function vSet() {
   </ul></section>
   ${S.entries.some(e => e.text) ? `<section class="sec"><h2>Alte Texte</h2><p>${S.entries.filter(e => e.text).length} ältere Einträge enthalten noch den gesprochenen Text. Neue Aufnahmen speichern keinen Text mehr.</p><button class="btn alt" data-a="purgetext">Alte Texte löschen</button></section>` : ''}
   <section class="sec"><h2>Diagnose</h2><p class="small muted">Hilft bei der Fehlersuche. Enthält keine Einträge, nur Technik und Fehlermeldungen.</p>
-  <pre class="diag" id="diag">${esc(diagText())}</pre><button class="btn alt" data-a="diagcopy">Diagnose kopieren</button></section>
+  <pre class="diag" id="diag">${esc(diagText())}</pre>
+  <div class="row"><a class="btn hi" id="diagsend" href="${esc(reportUrl())}" target="_blank" rel="noopener noreferrer">Fehlerbericht an Claude senden</a><button class="btn alt" data-a="diagcopy">Kopieren</button></div>
+  <p class="small muted">Öffnet GitHub mit dem fertigen Bericht, du tippst dort nur noch „Submit“. Der Bericht ist öffentlich sichtbar, enthält aber nur Technik und Fehlermeldungen.</p></section>
   <section class="sec"><h2>Abmelden</h2><p>Beim nächsten Öffnen brauchst du dann dein Passwort${'' }.</p><button class="btn alt" data-a="lock">Abmelden</button></section>
   <section class="sec"><h2>Alles löschen</h2><p>Löscht Tagebuch, Aufnahmen und Ziele unwiderruflich von diesem Gerät.</p>
   <button class="btn warn" data-a="wipe">${ui.sure === 'wipe' ? 'Wirklich alles löschen? Nochmal tippen' : 'Alles löschen'}</button></section>`;
@@ -814,6 +824,7 @@ async function keepSession(on) {
   try { if (on) await idb.set('kv', 'session', KEY); else await idb.del('kv', 'session'); } catch {}
 }
 async function enter() {
+  ui.reportShownNow = false;
   lockErr = ''; lockBusy = false;
   try { navigator.storage?.persist?.(); } catch {}
   idb.get('kv', 'bio').then(b => { ui.bio = !!b; return bioAvailable(); }).then(v => { ui.bioAv = v; if (ui.tab === 'set') renderSoft(); }).catch(() => {});
@@ -916,6 +927,8 @@ document.addEventListener('click', async ev => {
     case 'tcalx': ui.tcal = null; render(); break;
     case 'ps': ui.ps = D.v; render(); break;
     case 'reload': location.reload(); break;
+    case 'reportno': reportDone(); render(); break;
+    case 'reportyes': reportDone(); setTimeout(render, 300); break;
     case 'tdone': mut(() => { const t = S.todos.find(x => x.id === D.id); if (t) { t.done = !t.done; if (t.done) { S.todos = S.todos.filter(x => x !== t); S.todos.push(t); } } }); break;
     case 'tdel': mut(() => { S.todos = S.todos.filter(x => x.id !== D.id); }); toast('Gestrichen — Rückgängig oben möglich'); break;
     case 'tup': case 'tdn': mut(() => {
@@ -1096,7 +1109,7 @@ document.addEventListener('submit', async ev => {
 
 function diagText() {
   const a = AI.st, g = a.gpu;
-  return [`App: ${document.querySelector('script[src="app.js"]') ? 'web' : '?'} · Cache ${navigator.serviceWorker?.controller ? 'aktiv' : 'aus'}`,
+  return [`Version: ${VERSION} · Cache ${navigator.serviceWorker?.controller ? 'aktiv' : 'aus'}`,
     `Browser: ${navigator.userAgent.replace(/\s*\(KHTML[^)]*\)/, '').slice(0, 160)}`,
     `Arbeitsspeicher: ${navigator.deviceMemory ? navigator.deviceMemory + ' GB' : 'unbekannt'} · WebGPU: ${g ? (g.ok ? 'ja' + (g.f16 ? ' (f16)' : '') : 'nein') : 'nicht geprüft'}`,
     `KI: ${S.set.ai ? 'an' : 'aus'} · Modell ${S.set.model} · Spracherkennung ${S.set.stt}`,

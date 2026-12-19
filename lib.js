@@ -162,4 +162,13 @@ function isSilent(pcm) {
   return Math.sqrt(sum / pcm.length) < 0.005;
 }
 
-export { isHallucination, isSilent, extractTodos, sameTodo, esc, pad, ymd, pd, addD, today, monday, isoW, mKey, dim, uid, MON, DOW, fD, hm, mmss, curPeriod, shiftP, pLabel, pShort, pEnd, SNAME, SNEXT, icsEsc, ics, fileSafe, WD, MN, NUMW, parseWhen, whenLabel, BYDAY };
+// ---- Version & Fehlerbericht ----
+// Muss zum Cache-Namen in sw.js passen (Unit-Test prüft das)
+const VERSION = 'v11';
+/** Link zu einem vorausgefüllten GitHub-Issue. Es wird erst gesendet, wenn man auf GitHub selbst auf „Submit“ tippt. */
+function issueUrl(repo, title, body) {
+  const b = String(body).length > 6000 ? String(body).slice(0, 6000) + '\n…(gekürzt)' : String(body);
+  return `https://github.com/${repo}/issues/new?` + new URLSearchParams({ labels: 'diagnose', title, body: b });
+}
+
+export { VERSION, issueUrl, isHallucination, isSilent, extractTodos, sameTodo, esc, pad, ymd, pd, addD, today, monday, isoW, mKey, dim, uid, MON, DOW, fD, hm, mmss, curPeriod, shiftP, pLabel, pShort, pEnd, SNAME, SNEXT, icsEsc, ics, fileSafe, WD, MN, NUMW, parseWhen, whenLabel, BYDAY };

@@ -14,11 +14,18 @@ These rules apply to **every** change, by humans or by Claude.
 | `tests/unit/` | `node:test` unit tests for `lib.js` |
 | `tests/e2e/` | Playwright end-to-end tests, one spec per area, run on Android (Pixel 7) and desktop Chrome |
 
+## Diagnostics from users (read these first)
+- The app sends nothing by itself. After an error it asks once, and in Settings → Diagnose there is „Fehlerbericht an Claude senden“: it opens a prefilled GitHub issue (title starts with `Diagnose`, label `diagnose`) with version, device, AI state and the error log — never journal content.
+- **At the start of every session on this repo, read open diagnostic issues first:**
+  `curl -s "https://api.github.com/repos/heldmanc/CH-journal-/issues?state=open&per_page=20"` and look at titles starting with `Diagnose`.
+- Fix each one following this workflow (reproduce as a failing test first), and mention `Fixes #<n>` in the commit so GitHub closes it.
+- `VERSION` in `lib.js` and the cache name `V` in `sw.js` are bumped together (a unit test checks they match), so every report says which build it came from.
+
 ## Workflow for every change
 1. **Write or update the test first** (or alongside): describe the expected behaviour as a test.
 2. Implement the smallest change that makes it pass.
 3. Run `npm test` (unit + E2E). Everything must be green. Never skip, `.only` or weaken a test to get green; if a test is wrong, fix the test and say why in the commit message.
-4. Bump the cache version `V` in `sw.js` when any shipped file changes; add new shipped files to `SHELL`.
+4. Bump the cache version `V` in `sw.js` and `VERSION` in `lib.js` together when any shipped file changes; add new shipped files to `SHELL`.
 5. Commit with a message that says what changed for the user and why. Push only when green (the pre-push hook enforces this: `npm run hooks` once per clone). CI runs the same suite on every push.
 
 ## Definition of Done
