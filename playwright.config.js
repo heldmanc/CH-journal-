@@ -23,7 +23,9 @@ export default defineConfig({
   },
   projects: [
     { name: 'android', use: { ...devices['Pixel 7'], launchOptions: { args: media } } },
-    { name: 'desktop', use: { ...devices['Desktop Chrome'], launchOptions: { args: media } } }
+    { name: 'desktop', use: { ...devices['Desktop Chrome'], launchOptions: { args: media } } },
+    // iPhone (WebKit/Safari-Engine): nur in CI, ohne Aufnahme-Tests (WebKit hat kein Test-Mikrofon)
+    ...(process.env.CI ? [{ name: 'iphone', use: { ...devices['iPhone 14'], permissions: [] }, testMatch: /(auth|plan|settings)\.spec\.js/ }] : [])
   ],
   webServer: { command: `node tests/serve.mjs`, env: { PORT: String(PORT) }, url: `http://localhost:${PORT}/`, reuseExistingServer: !process.env.CI }
 });

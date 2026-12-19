@@ -2,7 +2,7 @@
 // Alle Einträge liegen AES-256-verschlüsselt in IndexedDB auf diesem Gerät.
 // Der Schlüssel entsteht aus deinem Passwort und existiert nur im Arbeitsspeicher, solange die App entsperrt ist.
 import * as AI from './ai.js';
-import { extractTodos, sameTodo, esc, pad, ymd, pd, addD, today, monday, isoW, mKey, dim, uid, MON, DOW, fD, hm, mmss, curPeriod, shiftP, pLabel, pShort, pEnd, SNAME, SNEXT, icsEsc, ics, fileSafe, WD, MN, NUMW, parseWhen, whenLabel, BYDAY } from './lib.js';
+import { extractTodos, sameTodo, isHallucination, isSilent, esc, pad, ymd, pd, addD, today, monday, isoW, mKey, dim, uid, MON, DOW, fD, hm, mmss, curPeriod, shiftP, pLabel, pShort, pEnd, SNAME, SNEXT, icsEsc, ics, fileSafe, WD, MN, NUMW, parseWhen, whenLabel, BYDAY } from './lib.js';
 
 const $ = (s, r = document) => r.querySelector(s);
 const enc = new TextEncoder(), dec = new TextDecoder();
@@ -105,17 +105,22 @@ const ITER = 400000;
 // ---------------- Zustand ----------------
 let S = null, META = null;
 const ui = { live: {}, pipe: {}, tab: 'heute', d: 0, gs: 'w', go: 0, ts: 'w', to: 0, lt: 'task', q: '', edit: null, talk: null, cal: null, rtedit: null, sure: null, busy: {}, rec: null, play: null, dlg: null };
-const blank = () => ({ v: 1, todos: [], routines: [], checks: {}, goals: [], challenges: [], log: {}, entries: [], set: { ai: true, model: defaultModel(), stt: 'base', autoStt: true, autoSum: true, voice: '', v2: true, keepAudio: false }, draft: '' });
+const blank = () => ({ v: 1, todos: [], routines: [], checks: {}, goals: [], challenges: [], log: {}, entries: [], set: { ai: true, model: defaultModel(), stt: 'base', autoStt: true, autoSum: true, voice: '', v2: true, v3: true, keepAudio: false }, draft: '' });
 // Modell passend zum Gerät: Handys mit wenig Arbeitsspeicher bekommen das kleine Modell
 function defaultModel() {
-  const mobile = /Android|iPhone|iPad|iPod/i.test(navigator.userAgent), mem = navigator.deviceMemory || 4;
-  return !mobile ? 'std' : mem >= 8 ? 'std' : 'light';
+  // Handys immer das kleine Modell: Chrome meldet höchstens 8 GB, das sagt über freien Speicher wenig
+  return /Android|iPhone|iPad|iPod/i.test(navigator.userAgent) ? 'light' : 'std';
 }
 function norm(s) {
   const b = blank(); s = s && typeof s === 'object' ? s : {};
   for (const k in b) if (s[k] == null) s[k] = b[k];
   const old = s.set || {};
   s.set = { ...b.set, ...old };
+  if (!old.v3) {
+    s.set.v3 = true;
+    // Auf Handys sprengen großes Sprachmodell und große Spracherkennung den Speicher (Seite lädt neu)
+    if (/Android|iPhone|iPad|iPod/i.test(navigator.userAgent)) { if (!old.modelChosen) s.set.model = 'light'; if (s.set.stt === 'small') s.set.stt = 'base'; }
+  }
   if (!old.v2) { s.set.v2 = true; s.set.ai = true; s.set.autoStt = true; s.set.autoSum = true; s.set.model = old.model === 'big' ? 'std' : defaultModel(); }
   return s;
 }
@@ -167,6 +172,8 @@ function mkTodo(text, ts, src, origin = 'user') {
 const memText = {}, memChat = {};
 const textOf = e => memText[e.id] || e.text || ''; // e.text nur noch bei alten Einträgen
 const chatOf = e => memChat[e.id] || (memChat[e.id] = []);
+// Merker für Absturzerkennung: steht er beim nächsten Start noch da, ist die App mittendrin abgestürzt
+const mark = (k, v) => { try { v == null ? localStorage.removeItem(k) : localStorage.setItem(k, v); } catch {} };
 // Sichtbarer Verarbeitungsstand je Eintrag (stt, todo, ai: run | ok | err | skip | nogpu)
 const pipe = (id, p) => { ui.pipe[id] = { ...(ui.pipe[id] || {}), ...p }; renderSoft(); };
 // Fehlerprotokoll für die Diagnose (nur Fehlermeldungen, nie Inhalte)
@@ -221,8 +228,7 @@ async function startRec(target) {
   if (rec) return stopRec();
   if (recStarting) return;
   recStarting = true; ui.rec = 'starting:' + target; renderSoft();
-  // Spracherkennung schon während der Aufnahme vorbereiten
-  if (S.set.ai && S.set.autoStt && !safeMode) setTimeout(() => AI.loadSTT(S.set.stt).catch(() => {}), 1500);
+  // Keine KI während der Aufnahme laden: Mikrofon + Modell gleichzeitig bringen Handys an die Speichergrenze
   try {
     const stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } });
     const mime = ['audio/webm;codecs=opus', 'audio/mp4', 'audio/webm', 'audio/ogg;codecs=opus'].find(m => MediaRecorder.isTypeSupported?.(m)) || '';
@@ -307,8 +313,9 @@ async function prepareAI() {
   if (g.ok && S.set.autoSum) { try { await startLLM(); toast('Die KI ist bereit.'); } catch {} }
   ui.firstDl = false;
 }
-let crashed = null, safeMode = false;
+let crashed = null, safeMode = false, sttCrashed = null, procCrashed = null;
 try { crashed = localStorage.getItem(TRY); localStorage.removeItem(TRY); } catch {}
+try { sttCrashed = localStorage.getItem('bujo.sttTry'); procCrashed = localStorage.getItem('bujo.procTry'); localStorage.removeItem('bujo.sttTry'); localStorage.removeItem('bujo.procTry'); } catch {}
 // Absturz-Schleife erkennen: mehr als 3 Starts in 2 Minuten
 try {
   const now = Date.now(), boots = JSON.parse(localStorage.getItem('bujo.boots') || '[]').filter(t => now - t < 120000);
@@ -321,14 +328,20 @@ async function runSTT(id, blob, opts = {}) {
   if (!entryById(id)) return;
   pipe(id, { stt: 'run', todo: '', ai: '' }); ui.busy[id] = 'Erkenne Text …'; renderSoft();
   let t = '';
+  mark('bujo.procTry', id);
   try {
     blob = blob || await loadAudio(id);
     if (!blob) throw new Error('Die Aufnahme ist nicht mehr da.');
     const pcm = await AI.toPCM(blob);
+    if (isSilent(pcm)) throw new Error('Es kam kaum Ton an. Ist das Mikrofon frei?');
+    mark('bujo.sttTry', S.set.stt);
     await AI.loadSTT(S.set.stt);
     t = (await AI.transcribe(pcm) || '').trim();
-    if (!t) throw new Error('Es wurde keine Sprache erkannt.');
+    mark('bujo.sttTry', null);
+    AI.unloadSTT(); // Speicher frei machen, bevor das Sprachmodell lädt
+    if (isHallucination(t)) throw new Error('Keine Sprache erkannt. Sprich etwas näher am Handy.');
   } catch (err) {
+    mark('bujo.sttTry', null); mark('bujo.procTry', null);
     delete ui.busy[id]; logErr('Spracherkennung', err);
     pipe(id, { stt: 'err' });
     mut(() => { const c = entryById(id); if (c) c.err = 'Text konnte nicht erkannt werden: ' + (err.message || err); });
@@ -350,6 +363,7 @@ async function processText(id, opts = {}) {
   await finishEntry(id);
 }
 async function finishEntry(id) {
+  mark('bujo.procTry', null);
   const c = entryById(id);
   if (c?.audio && !S.set.keepAudio) { await idb.del('audio', id).catch(() => {}); mut(() => { const x = entryById(id); if (x) x.audio = false; }); }
   if (ui.talk !== id) delete memText[id];
@@ -534,7 +548,7 @@ function entryMini(e) {
     ${e.audio ? `<button class="ghost" data-a="play" data-id="${e.id}">${ui.play === e.id ? '■ Stopp' : '▶ anhören'}</button>` : ''}
     ${busy ? `<span class="busy">${esc(busy)}</span>` : ''}</header>
     ${pipeLine(e)}
-    ${e.err ? `<p class="note err">${esc(e.err)} ${e.audio ? `<button class="ghost" data-a="stt" data-id="${e.id}" ${busy ? 'disabled' : ''}>Nochmal versuchen</button>` : ''}</p>` : ''}
+    ${e.err ? `<p class="note ${/noch nicht ausgewertet/.test(e.err) ? '' : 'err'}">${esc(e.err)} ${e.audio ? `<button class="ghost" data-a="stt" data-id="${e.id}" ${busy ? 'disabled' : ''}>${/noch nicht ausgewertet/.test(e.err) ? 'Jetzt auswerten' : 'Nochmal versuchen'}</button>` : ''}</p>` : ''}
     ${busy === 'Fasse zusammen …' ? `<p class="txt muted" id="live-${e.id}">${esc(ui.live[e.id] || '')}</p>` : ''}
     ${full && mine.length ? `<p class="lbl">Aufgaben</p><ul class="pts">${mine.map(t => `<li>${t.done ? '<s>' + esc(t.text) + '</s>' : esc(t.text)}</li>`).join('')}</ul>` : ''}
     ${e.points?.length ? `<details id="pt-${e.id}" ${full ? 'open' : ''}><summary>Zusammenfassung</summary><ul class="pts">${e.points.map(x => `<li>${esc(x)}</li>`).join('')}</ul></details>` : ''}
@@ -805,13 +819,26 @@ async function enter() {
   idb.get('kv', 'bio').then(b => { ui.bio = !!b; return bioAvailable(); }).then(v => { ui.bioAv = v; if (ui.tab === 'set') renderSoft(); }).catch(() => {});
   AI.gpuInfo().then(() => ui.tab === 'set' && renderSoft());
   render();
+  if (sttCrashed && S.set.stt === sttCrashed) {
+    const down = { small: 'base', base: 'tiny' }[sttCrashed];
+    if (down) { S.set.stt = down; save(); toast('Die App ist beim Erkennen abgestürzt. Ich nehme jetzt die kleinere Spracherkennung.'); }
+    logErr('Absturz', 'beim Laden der Spracherkennung ' + sttCrashed);
+  }
+  if (procCrashed) {
+    const e = entryById(procCrashed);
+    if (e && !e.ruled) { mut(() => { const c = entryById(procCrashed); if (c) c.err = 'Die Auswertung wurde unterbrochen (vermutlich zu wenig Arbeitsspeicher).'; }); }
+    logErr('Absturz', 'während der Auswertung einer Aufnahme');
+  }
+  // Aufnahmen, die nie ausgewertet wurden (z. B. nach Absturz in einer älteren Version), wieder anbieten
+  const open = S.entries.filter(e => e.audio && !e.ruled && !e.err && !e.points?.length);
+  if (open.length) mut(() => { for (const x of open) { const c = entryById(x.id); if (c) c.err = 'Diese Aufnahme wurde noch nicht ausgewertet.'; } });
   if (crashed && S.set.model === crashed) {
     const down = { big: 'std', std: 'light' }[crashed];
     if (down) { S.set.model = down; save(); toast(`Das KI-Modell war zu groß für dein Handy. Ich nehme jetzt „${AI.MODELS[down].label}“.`); }
     else { S.set.autoSum = false; save(); toast('Dein Handy schafft das Sprachmodell nicht. Die Spracherkennung läuft weiter.'); }
   }
   if (safeMode) toast('Die App ist mehrmals neu gestartet. Die KI startet erst, wenn du sie brauchst.');
-  if (location.hostname === 'localhost') window.__t = { get S() { return S; }, render, mut, undo };
+  if (location.hostname === 'localhost') window.__t = { get S() { return S; }, render, mut, undo, ai: AI };
 }
 async function doBio() {
   lockBusy = true; lockErr = ''; renderLock();
@@ -942,7 +969,7 @@ document.addEventListener('change', ev => {
   }
   if (!KEY) return;
   const a = t.dataset.a;
-  if (a === 'setmodel') { S.set.model = t.value; save(); render(); }
+  if (a === 'setmodel') { S.set.model = t.value; S.set.modelChosen = true; save(); render(); }
   else if (a === 'setstt') { S.set.stt = t.value; save(); render(); }
   else if (a === 'setauto') { S.set[t.dataset.k] = t.checked; save(); }
   else if (a === 'voice') { S.set.voice = t.value; save(); }

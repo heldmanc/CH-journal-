@@ -20,12 +20,12 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci
-      - run: npx playwright install --with-deps chromium
+      - run: npx playwright install --with-deps chromium webkit
       - name: Syntax check
         run: npm run check
       - name: Unit tests
         run: npm run test:unit
-      - name: End-to-end tests (Android + desktop)
+      - name: End-to-end tests (Android, desktop, iPhone/WebKit)
         run: npm run test:e2e
         env:
           CI: true

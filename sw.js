@@ -1,5 +1,5 @@
 // Offline-Cache für die App selbst. Tagebuchdaten laufen nie hier durch.
-const V = 'bujo-app-v8';
+const V = 'bujo-app-v10';
 const SHELL = ['./', 'index.html', 'app.css', 'app.js', 'ai.js', 'lib.js', 'llm-worker.js', 'stt-worker.js', 'manifest.webmanifest', 'icon.svg', 'icon-192.png', 'icon-512.png', 'fonts/caveat-latin-700-normal.woff2', 'fonts/caveat-latin-400-normal.woff2'];
 self.addEventListener('install', e => { e.waitUntil(caches.open(V).then(c => c.addAll(SHELL.map(u => new Request(u, { cache: 'reload' })))).then(() => self.skipWaiting())); });
 self.addEventListener('activate', e => { e.waitUntil(caches.keys().then(ks => Promise.all(ks.filter(k => k.startsWith('bujo-app-') && k !== V).map(k => caches.delete(k)))).then(() => self.clients.claim())); });

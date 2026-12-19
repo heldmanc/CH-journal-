@@ -7,6 +7,7 @@ export const MODELS = {
   big:   { base: 'Qwen3-4B',   label: 'Gründlich', size: 'ca. 2,3 GB', hint: 'nur für Top-Handys mit 8 GB+ Arbeitsspeicher' }
 };
 export const STT = {
+  tiny:  { id: 'onnx-community/whisper-tiny',  label: 'Sehr klein', size: 'ca. 40 MB' },
   base:  { id: 'onnx-community/whisper-base',  label: 'Schnell', size: 'ca. 80 MB' },
   small: { id: 'onnx-community/whisper-small', label: 'Genauer', size: 'ca. 250 MB' }
 };
@@ -110,6 +111,11 @@ export function loadSTT(key) {
   for (const k in files) delete files[k];
   sttReady = new Promise((res, rej) => { pending.set('load', { res, rej }); sttW.postMessage({ type: 'load', model: STT[key].id }); });
   return sttReady;
+}
+// Gibt den Arbeitsspeicher der Spracherkennung frei (vor dem Laden des Sprachmodells)
+export function unloadSTT() {
+  try { sttW?.terminate(); } catch {}
+  sttW = null; sttReady = null; st.stt = 'off'; st.sttKey = null; st.sttP = 0; emit();
 }
 export async function transcribe(pcm) {
   if (!sttReady) throw new Error('Spracherkennung ist nicht gestartet.');

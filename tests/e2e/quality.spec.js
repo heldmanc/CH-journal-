@@ -12,14 +12,22 @@ test.describe('Stabilität', () => {
     expect(navs).toBe(0);
   });
 
-  test('Absturzschutz: kleineres Modell nach Absturz beim Laden', async ({ page }) => {
+  test('Absturzschutz: großes Modell → kleineres Modell', async ({ page }) => {
     await signUp(page);
-    await page.evaluate(() => localStorage.setItem('bujo.llmTry', window.__t.S.set.model));
-    const before = await page.evaluate(() => window.__t.S.set.model);
+    await page.evaluate(() => { window.__t.mut(() => { window.__t.S.set.model = 'std'; }); localStorage.setItem('bujo.llmTry', 'std'); });
+    await page.waitForTimeout(300);
     await page.reload();
     await expect(page.locator('.toast')).toContainText('zu groß');
-    const after = await page.evaluate(() => window.__t.S.set.model);
-    expect(after).not.toBe(before === 'light' ? 'x' : before);
+    expect(await page.evaluate(() => window.__t.S.set.model)).toBe('light');
+  });
+
+  test('Absturzschutz: auch das kleinste Modell zu groß → nur Aufgaben ohne Zusammenfassung', async ({ page }) => {
+    await signUp(page);
+    await page.evaluate(() => { window.__t.mut(() => { window.__t.S.set.model = 'light'; }); localStorage.setItem('bujo.llmTry', 'light'); });
+    await page.waitForTimeout(300);
+    await page.reload();
+    await expect(page.locator('.toast')).toContainText('schafft das Sprachmodell nicht');
+    expect(await page.evaluate(() => window.__t.S.set.autoSum)).toBe(false);
   });
 });
 

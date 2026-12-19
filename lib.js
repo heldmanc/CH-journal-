@@ -146,4 +146,20 @@ function extractTodos(text) {
   return out;
 }
 
-export { extractTodos, sameTodo, esc, pad, ymd, pd, addD, today, monday, isoW, mKey, dim, uid, MON, DOW, fD, hm, mmss, curPeriod, shiftP, pLabel, pShort, pEnd, SNAME, SNEXT, icsEsc, ics, fileSafe, WD, MN, NUMW, parseWhen, whenLabel, BYDAY };
+// ---- Spracherkennung absichern ----
+// Whisper „erfindet“ bei Stille oder Rauschen typische Sätze (aus Untertiteln gelernt).
+const HALLU = [/untertitel/i, /amara\.org/i, /zdf/i, /fürs zuschauen|für's zuschauen|danke(?:schön)? fürs zusehen/i, /thanks? (?:you )?for watching/i, /voice\s*passed/i, /subtitles? by/i, /^\s*[\[(].*[\])]\s*$/, /^bis zum nächsten mal\.?$/i, /^(?:tschüss|ciao)\.?$/i];
+/** true, wenn der erkannte Text sehr wahrscheinlich keine echte Sprache ist. */
+function isHallucination(text) {
+  const t = String(text || '').trim();
+  if (!/\p{L}{2,}/u.test(t)) return true;
+  return HALLU.some(re => re.test(t));
+}
+/** true, wenn die Aufnahme (16 kHz, -1..1) praktisch still ist. */
+function isSilent(pcm) {
+  if (!pcm?.length) return true;
+  let sum = 0; for (let i = 0; i < pcm.length; i++) sum += pcm[i] * pcm[i];
+  return Math.sqrt(sum / pcm.length) < 0.005;
+}
+
+export { isHallucination, isSilent, extractTodos, sameTodo, esc, pad, ymd, pd, addD, today, monday, isoW, mKey, dim, uid, MON, DOW, fD, hm, mmss, curPeriod, shiftP, pLabel, pShort, pEnd, SNAME, SNEXT, icsEsc, ics, fileSafe, WD, MN, NUMW, parseWhen, whenLabel, BYDAY };
