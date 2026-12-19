@@ -2,7 +2,7 @@
 // Alle Einträge liegen AES-256-verschlüsselt in IndexedDB auf diesem Gerät.
 // Der Schlüssel entsteht aus deinem Passwort und existiert nur im Arbeitsspeicher, solange die App entsperrt ist.
 import * as AI from './ai.js';
-import { esc, pad, ymd, pd, addD, today, monday, isoW, mKey, dim, uid, MON, DOW, fD, hm, mmss, curPeriod, shiftP, pLabel, pShort, pEnd, SNAME, SNEXT, icsEsc, ics, fileSafe, WD, MN, NUMW, parseWhen, whenLabel, BYDAY } from './lib.js';
+import { extractTodos, sameTodo, esc, pad, ymd, pd, addD, today, monday, isoW, mKey, dim, uid, MON, DOW, fD, hm, mmss, curPeriod, shiftP, pLabel, pShort, pEnd, SNAME, SNEXT, icsEsc, ics, fileSafe, WD, MN, NUMW, parseWhen, whenLabel, BYDAY } from './lib.js';
 
 const $ = (s, r = document) => r.querySelector(s);
 const enc = new TextEncoder(), dec = new TextDecoder();
@@ -158,10 +158,32 @@ function download(name, data, type) {
   const a = document.createElement('a'); a.href = url; a.download = name; document.body.append(a); a.click(); a.remove();
   setTimeout(() => URL.revokeObjectURL(url), 4000);
 }
-function mkTodo(text, ts, src) {
+function mkTodo(text, ts, src, origin = 'user') {
   const w = parseWhen(text, new Date(ts || Date.now()));
-  return { id: uid(), text, done: false, at: w ? w.d.getTime() : null, hasTime: !!w?.hasTime, cal: null, src: src || null, ts: Date.now() };
+  return { id: uid(), text, done: false, at: w ? w.d.getTime() : null, hasTime: !!w?.hasTime, cal: null, src: src || null, origin, ts: Date.now() };
 }
+// Sofort nach der Aufnahme: Vorhaben aus dem Text als Aufgaben übernehmen (ohne KI).
+// Muss innerhalb von mut() laufen. Gibt die Zahl neuer Aufgaben zurück.
+function addAutoTodos(e) {
+  if (!e?.text || e.ruled) return 0;
+  e.ruled = true;
+  let n = 0;
+  for (const t of extractTodos(e.text)) if (!S.todos.some(x => x.src === e.id && sameTodo(x.text, t))) { S.todos.push(mkTodo(t, e.ts, e.id, 'auto')); n++; }
+  return n;
+}
+// Nach der KI-Zusammenfassung: bessere Formulierungen übernehmen, fehlende Aufgaben ergänzen, nichts doppelt.
+function mergeAiTodos(e, tasks) {
+  let n = 0;
+  for (const t of tasks) {
+    const ex = S.todos.find(x => x.src === e.id && sameTodo(x.text, t));
+    if (ex) {
+      if (ex.origin === 'auto' && !ex.done && !ex.cal) { const w = parseWhen(t, new Date(e.ts)); ex.text = t; if (w) { ex.at = w.d.getTime(); ex.hasTime = w.hasTime; } ex.origin = 'ai'; }
+    } else if (!e.logged) { S.todos.push(mkTodo(t, e.ts, e.id, 'ai')); n++; }
+  }
+  e.logged = true;
+  return n;
+}
+const todoToast = n => n && toast(n === 1 ? '1 Aufgabe übernommen' : `${n} Aufgaben übernommen`);
 
 // ---------------- Audio ----------------
 async function storeAudio(id, blob) { const b = await seal(await blob.arrayBuffer()); b.mime = blob.type; await idb.set('audio', id, b); }
@@ -290,7 +312,9 @@ async function runSTT(id, blob, opts = {}) {
     await AI.loadSTT(S.set.stt);
     const t = await AI.transcribe(pcm);
     delete ui.busy[id];
-    mut(() => { const c = entryById(id); if (c) c.text = t || c.text; });
+    let added = 0;
+    mut(() => { const c = entryById(id); if (c) { c.text = t || c.text; added = addAutoTodos(c); } });
+    todoToast(added);
     const gpuOk = (await AI.gpuInfo()).ok;
     if (t && S.set.autoSum && gpuOk) await runSum(id);
     if (t && opts.dialog && !gpuOk) toast('Rückfragen brauchen WebGPU, das dein Browser nicht hat.');
@@ -319,6 +343,7 @@ NÄCHSTE SCHRITTE:
     const lines = t => t.split('\n').map(x => x.replace(/^\s*[-•*\d.)]+\s*/, '').trim()).filter(x => x && !/^keine\.?$/i.test(x));
     const pts = lines(sec('KERNPUNKTE')), th = sec('THEMEN').split('\n')[0];
     delete ui.busy[id]; delete ui.live[id];
+    let added = 0;
     mut(() => {
       const e = entryById(id); if (!e) return;
       e.points = pts.length ? pts.slice(0, 6) : lines(out).slice(0, 6);
@@ -326,8 +351,9 @@ NÄCHSTE SCHRITTE:
       e.topics = th.split(/[,;]/).map(x => x.trim().replace(/^[-•*]\s*/, '')).filter(Boolean).slice(0, 4);
       e.tasks = lines(sec('VORHABEN')).slice(0, 5);
       e.next = lines(sec('N(?:Ä|AE)CHSTE SCHRITTE')).slice(0, 3);
-      if (!e.logged) { e.logged = true; e.tasks.forEach(t => S.todos.push(mkTodo(t, e.ts, e.id))); }
+      added = mergeAiTodos(e, e.tasks);
     });
+    todoToast(added);
   } catch (err) { delete ui.busy[id]; renderSoft(); if (err.message !== 'KI nicht eingerichtet') toast('KI: ' + err.message); }
 }
 function talkMsgs(e) {
@@ -958,7 +984,9 @@ document.addEventListener('submit', async ev => {
   if (k === 'entry') {
     const t = v('draft'); if (!t) return;
     const e = { id: uid(), date: ymd(addD(today(), ui.d)), ts: Date.now(), text: t, audio: false, chat: [] };
-    mut(() => { S.entries.push(e); S.draft = ''; });
+    let added = 0;
+    mut(() => { S.entries.push(e); S.draft = ''; added = addAutoTodos(e); });
+    todoToast(added);
     if (S.set.ai && S.set.autoSum && AI.st.gpu?.ok !== false) runSum(e.id);
   } else if (k === 'log') {
     const t = v('logtxt'); if (!t) return;

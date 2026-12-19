@@ -85,4 +85,60 @@ function parseWhen(txt, base) {
 const whenLabel = w => fD(w.d, { weekday: 'short', day: 'numeric', month: 'numeric' }) + (w.hasTime ? ', ' + pad(w.d.getHours()) + ':' + pad(w.d.getMinutes()) + ' Uhr' : '');
 const BYDAY = { 1: 'MO', 2: 'MO,TH', 3: 'MO,WE,FR', 4: 'MO,TU,TH,SA', 5: 'MO,TU,WE,TH,FR', 6: 'MO,TU,WE,TH,FR,SA' };
 
-export { esc, pad, ymd, pd, addD, today, monday, isoW, mKey, dim, uid, MON, DOW, fD, hm, mmss, curPeriod, shiftP, pLabel, pShort, pEnd, SNAME, SNEXT, icsEsc, ics, fileSafe, WD, MN, NUMW, parseWhen, whenLabel, BYDAY };
+// ---- Aufgaben aus gesprochenem Text erkennen (ohne KI, sofort nach der Aufnahme) ----
+// Wortgrenzen, die auch mit Umlauten und ß funktionieren
+const W = (src, f = 'iu') => new RegExp('(?<![\\p{L}\\p{N}])(?:' + src + ')(?![\\p{L}\\p{N}])', f);
+const ACTION = 'anrufen|telefonieren|kaufen|einkaufen|besorgen|schreiben|aufschreiben|schicken|abschicken|verschicken|senden|mailen|bezahlen|zahlen|überweisen|buchen|reservieren|abholen|holen|bringen|vorbeibringen|zurückgeben|vorbereiten|erledigen|klären|fragen|nachfragen|melden|treffen|planen|aufräumen|putzen|waschen|gießen|reparieren|kündigen|beantragen|abgeben|einreichen|lernen|üben|lesen|machen|organisieren|vereinbaren|ausmachen|absagen|zusagen|bestellen|checken|prüfen|antworten|erinnern|recherchieren|aktualisieren|anmelden|abmelden|besuchen|gehen|fahren|kochen|backen|packen|sortieren|drucken|unterschreiben|tanken|ansprechen|besprechen|erstellen|nachholen|starten|beginnen|notieren|suchen|finden|kümmern|weitermachen|fertigmachen|abschließen|abstimmen|ändern|einladen|eintragen|herausfinden|installieren|kontaktieren|mitnehmen|reden|sprechen|spielen|trainieren|verkaufen|zurückrufen';
+const ACTION_RE = new RegExp('(?:' + ACTION + ')(?![\\p{L}])', 'iu');
+const INTENT_RE = W('muss|müsste|sollte|soll|will|möchte|werde|plane|habe? (?:ich )?vor|ich hab vor|nicht vergessen|denke? dran|daran denken|erinnere mich');
+const SAY_RE = W('(?:muss|will|möchte|sollte) (?:ich )?(?:sagen|zugeben|gestehen|ehrlich sein)');
+const KW_RE = /^(?:to-?dos?|aufgaben?|erinnerung|nicht vergessen|denke? dran|daran denken)\s*[:,]?\s*/iu;
+const LEAD_RE = /^(?:ähm|äh|ehm|also|und|ach ja|achja|okay|ok|ja|so|dann|außerdem|ah|oh)[\s,]+/iu;
+const SPLIT_RE = /\s*[,;]?\s+(?:und dann|und danach|und außerdem|und|danach|außerdem|sowie|dann noch)\s+|\s*[,;]\s+/iu;
+const REMOVE = ['ich\\s+(?:muss|müsste|sollte|soll|will|möchte|werde|plane)', '(?:muss|müsste|sollte|soll|will|möchte|werde|plane)(?:\\s+ich)?', 'hab(?:e)?\\s+(?:ich\\s+)?vor', 'ich\\s+hab(?:e)?\\s+vor', 'noch|unbedingt|mal|ähm|äh|eigentlich|halt|endlich|bitte|auch|dringend'].map(r => W(r, 'giu'));
+const SEP = 'ab|an|auf|aus|ein|mit|nach|vor|zurück|weg|vorbei|fertig|los|her|hin|zu|um|durch|weiter';
+const zuInf = t => t.replace(new RegExp('(?<![\\p{L}])(' + SEP + ')zu(\\p{L}{3,})(?![\\p{L}])', 'giu'), '$1$2').replace(W('zu\\s+(\\p{L}+en)', 'giu'), '$1');
+const isAction = t => ACTION_RE.test(t) || !!parseWhen(t, new Date(2000, 0, 3));
+function cleanTodo(t) {
+  t = zuInf(t);
+  for (const re of REMOVE) t = t.replace(re, ' ');
+  t = t.replace(/^\s*ich\s+/iu, '').replace(/^[\s,.;:!?-]+|[\s,.;:!?-]+$/gu, '').replace(/\s{2,}/g, ' ').trim();
+  if (t.length > 120) t = t.slice(0, 117).replace(/\s+\S*$/, '') + ' …';
+  return t && t[0].toUpperCase() + t.slice(1);
+}
+function clauses(sentence) {
+  const parts = sentence.split(SPLIT_RE).filter(Boolean), out = [];
+  let carry = '';
+  for (const p of parts) {
+    const cur = carry ? carry + ' und ' + p : p;
+    if (isAction(p) || p === parts[parts.length - 1]) { out.push(cur); carry = ''; } else carry = cur;
+  }
+  if (carry) out.push(carry);
+  return out;
+}
+const norm = t => String(t).toLowerCase().replace(/[äöüß]/g, c => ({ ä: 'ae', ö: 'oe', ü: 'ue', ß: 'ss' }[c]));
+const STOP = new Set('ich will muss moechte sollte werde und mit das die der den dem des ein eine einen einem um uhr zu am an im in noch mal auch bitte fuer von beim zum zur'.split(' '));
+const tokens = t => new Set(norm(t).split(/[^a-z0-9]+/).filter(w => w && !STOP.has(w)));
+function sameTodo(a, b) {
+  const A = tokens(a), B = tokens(b); if (!A.size || !B.size) return false;
+  let n = 0; for (const w of A) if (B.has(w)) n++;
+  return n / (A.size + B.size - n) >= 0.5;
+}
+/** Findet Vorhaben in einem (gesprochenen) Text und gibt sie als kurze To-dos zurück. */
+function extractTodos(text) {
+  const out = [];
+  const add = t => { t = cleanTodo(t); if (t && t.split(' ').length >= 2 && !out.some(o => sameTodo(o, t))) out.push(t); };
+  for (let s of String(text || '').split(/(?<=[.!?])\s+|\n+/)) {
+    s = s.trim(); let prev;
+    do { prev = s; s = s.replace(LEAD_RE, ''); } while (s !== prev);
+    if (!s) continue;
+    const kw = s.match(KW_RE);
+    if (kw) { for (const c of clauses(s.slice(kw[0].length))) add(c); continue; }
+    if (!INTENT_RE.test(s) || SAY_RE.test(s)) continue;
+    if (W('nicht|kein|keine|keinen|nie|niemals').test(s.replace(W('nicht vergessen'), ''))) continue;
+    for (const c of clauses(s)) if (isAction(c) || /\p{L}{3,}(?:en|ern|eln)\W*$/u.test(c)) add(c);
+  }
+  return out;
+}
+
+export { extractTodos, sameTodo, esc, pad, ymd, pd, addD, today, monday, isoW, mKey, dim, uid, MON, DOW, fD, hm, mmss, curPeriod, shiftP, pLabel, pShort, pEnd, SNAME, SNEXT, icsEsc, ics, fileSafe, WD, MN, NUMW, parseWhen, whenLabel, BYDAY };

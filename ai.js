@@ -23,7 +23,7 @@ let webllm = null, engine = null, llmLoading = null;
 const lib = async () => webllm || (webllm = await import('./vendor/web-llm.js'));
 
 export async function gpuInfo() {
-  if (MOCK) return (st.gpu = { ok: true, f16: true });
+  if (MOCK) return (st.gpu = { ok: localStorage.getItem('bujo.mockNoGpu') !== '1', f16: true });
   if (st.gpu) return st.gpu;
   let r = { ok: false, f16: false };
   try {
@@ -112,7 +112,7 @@ export function loadSTT(key) {
 }
 export async function transcribe(pcm) {
   if (!sttReady) throw new Error('Spracherkennung ist nicht gestartet.');
-  if (MOCK) { await sttReady; await wait(300); return 'Heute war viel los. Samstag um 15 Uhr will ich Papa anrufen und mit Philipp das QA2-Thema klären.'; }
+  if (MOCK) { await sttReady; await wait(300); return localStorage.getItem('bujo.mockText') ?? 'Heute war viel los. Samstag um 15 Uhr will ich Papa anrufen und mit Philipp das QA2-Thema klären.'; }
   await sttReady;
   const id = ++seq;
   return new Promise((res, rej) => { pending.set(id, { res, rej }); sttW.postMessage({ type: 'run', id, audio: pcm }, [pcm.buffer]); });
