@@ -1,16 +1,30 @@
-import { test, expect, signUp, record, state } from './fixtures.js';
+import { test, expect, signUp, record, state, processed, seed } from './fixtures.js';
 
 test.describe('Startseite: Sprechen → Stichpunkte → Aufgaben', () => {
   test.beforeEach(async ({ page }) => { await signUp(page); });
 
-  test('Aufnahme wird automatisch zusammengefasst', async ({ page }) => {
+  test('Aufnahme wird automatisch ausgewertet, Status ist sichtbar', async ({ page }) => {
     await record(page);
-    await expect(page.locator('.pts li')).toHaveCount(3);
+    await processed(page);
+    await expect(page.locator('.pipe')).toContainText('Text erkannt (wird nicht gespeichert)');
+    await expect(page.locator('.pipe')).toContainText('2 Aufgaben erkannt');
+    await expect(page.locator('.pipe')).toContainText('Zusammengefasst');
+    await expect(page.locator('.mini-e .pts li')).toHaveCount(3);
     await expect(page.locator('.next li')).toHaveCount(2);
-    await expect(page.locator('[data-a=play]')).toBeVisible();
+  });
+
+  test('Datenschutz: der erkannte Text wird nicht gespeichert, die Aufnahme danach gelöscht', async ({ page }) => {
+    await record(page);
+    await processed(page);
+    await page.waitForTimeout(300);
     const S = await state(page);
     expect(S.entries).toHaveLength(1);
-    expect(S.entries[0].text).toContain('Papa');
+    expect(S.entries[0].text).toBeUndefined();
+    expect(JSON.stringify(S)).not.toContain('viel los');
+    expect(S.entries[0].audio).toBe(false);
+    await expect(page.locator('[data-a=play]')).toHaveCount(0);
+    const audioKeys = await page.evaluate(async () => { const db = await new Promise(r => { const q = indexedDB.open('bujo'); q.onsuccess = () => r(q.result); }); return new Promise(r => { const q = db.transaction('audio').objectStore('audio').getAllKeys(); q.onsuccess = () => r(q.result.length); }); });
+    expect(audioKeys).toBe(0);
   });
 
   test('versehentlicher Doppeltipp beim Start beendet die Aufnahme nicht', async ({ page }) => {
@@ -19,7 +33,7 @@ test.describe('Startseite: Sprechen → Stichpunkte → Aufgaben', () => {
     await page.waitForTimeout(1800);
     await expect(page.locator('#rect')).toContainText('Aufnahme läuft');
     await page.click('.mic');
-    await expect(page.locator('.pts li').first()).toBeVisible();
+    await processed(page);
   });
 
   test('Vorhaben werden zu Aufgaben, mit erkanntem Termin', async ({ page }) => {
@@ -57,6 +71,7 @@ test.describe('Startseite: Sprechen → Stichpunkte → Aufgaben', () => {
 
   test('Vorschlag als Aufgabe übernehmen', async ({ page }) => {
     await record(page);
+    await processed(page);
     await page.click('[data-a=n2t] >> nth=0');
     await expect(page.locator('ul.todo').first().locator('li .t')).toHaveCount(3);
   });
@@ -82,12 +97,15 @@ test.describe('Startseite: Sprechen → Stichpunkte → Aufgaben', () => {
     await page.click('.wr summary');
     await page.fill('#draft', 'Morgen um 9 Uhr Zahnarzt und dann einkaufen.');
     await page.click('form[data-f=entry] .btn');
-    await expect(page.locator('.pts li').first()).toBeVisible();
+    await processed(page);
+    expect(JSON.stringify(await state(page))).not.toContain('Zahnarzt und dann');
     await expect(page.locator('#draft')).toHaveValue('');
   });
 
-  test('Aufnahme anhören', async ({ page }) => {
+  test('Aufnahme anhören, wenn „Aufnahme behalten“ an ist', async ({ page }) => {
+    await seed(page, 'S.set.keepAudio = true');
     await record(page);
+    await processed(page);
     await page.click('[data-a=play]');
     await expect(page.locator('[data-a=play]')).toContainText('Stopp');
   });

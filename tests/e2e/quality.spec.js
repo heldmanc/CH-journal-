@@ -42,7 +42,7 @@ test.describe('Datenschutz', () => {
     page.on('request', r => hosts.add(new URL(r.url()).host));
     await signUp(page);
     await record(page);
-    await expect(page.locator('.pts li').first()).toBeVisible();
+    await expect(page.locator('.pipe li', { hasText: 'Zusammengefasst' })).toBeVisible();
     for (const t of ['buch', 'plan', 'set']) await gotoTab(page, t);
     expect([...hosts].filter(h => h && !h.startsWith('localhost'))).toEqual([]);
   });

@@ -27,8 +27,9 @@ A change is done only when all of these hold:
 - Every bug fix has a regression test that fails without the fix.
 - `npm test` passes locally and CI is green on both projects (android, desktop).
 - No JavaScript errors in the console (the test fixture fails on any).
-- Privacy: data at rest stays AES-GCM encrypted; no plaintext in IndexedDB or localStorage; no new network hosts outside the CSP allowlist; nothing user-specific leaves the device.
+- Privacy: transcripts and dialog text live only in memory (`memText`, `memChat`) and are never persisted — only derived results (to-dos, summary points, insights) are stored; audio is deleted after processing unless `keepAudio`. Data at rest stays AES-GCM encrypted; no plaintext in IndexedDB or localStorage; no new network hosts outside the CSP allowlist; nothing user-specific leaves the device.
 - UX: works at 360 px width without sideways scrolling, in light and dark theme, touch targets ≥ 40 px, nothing hidden behind the bottom navigation, typed input survives re-renders, the app never reloads itself.
+- Failures are visible: every processing step shows its status on the entry (`pipe`) and errors go to the diagnostics log (`logErr`), never only to a toast.
 - Robustness: async work (AI, saving) never writes into stale state — always re-read by id (`entryById`); saving is immediate and flushed on `pagehide`.
 - Docs: README updated when usage changes; this file updated when rules change.
 

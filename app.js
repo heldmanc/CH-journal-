@@ -104,8 +104,8 @@ const ITER = 400000;
 
 // ---------------- Zustand ----------------
 let S = null, META = null;
-const ui = { live: {}, tab: 'heute', d: 0, gs: 'w', go: 0, ts: 'w', to: 0, lt: 'task', q: '', edit: null, talk: null, cal: null, rtedit: null, sure: null, busy: {}, rec: null, play: null, dlg: null };
-const blank = () => ({ v: 1, todos: [], routines: [], checks: {}, goals: [], challenges: [], log: {}, entries: [], set: { ai: true, model: defaultModel(), stt: 'base', autoStt: true, autoSum: true, voice: '', v2: true }, draft: '' });
+const ui = { live: {}, pipe: {}, tab: 'heute', d: 0, gs: 'w', go: 0, ts: 'w', to: 0, lt: 'task', q: '', edit: null, talk: null, cal: null, rtedit: null, sure: null, busy: {}, rec: null, play: null, dlg: null };
+const blank = () => ({ v: 1, todos: [], routines: [], checks: {}, goals: [], challenges: [], log: {}, entries: [], set: { ai: true, model: defaultModel(), stt: 'base', autoStt: true, autoSum: true, voice: '', v2: true, keepAudio: false }, draft: '' });
 // Modell passend zum Gerät: Handys mit wenig Arbeitsspeicher bekommen das kleine Modell
 function defaultModel() {
   const mobile = /Android|iPhone|iPad|iPod/i.test(navigator.userAgent), mem = navigator.deviceMemory || 4;
@@ -162,13 +162,27 @@ function mkTodo(text, ts, src, origin = 'user') {
   const w = parseWhen(text, new Date(ts || Date.now()));
   return { id: uid(), text, done: false, at: w ? w.d.getTime() : null, hasTime: !!w?.hasTime, cal: null, src: src || null, origin, ts: Date.now() };
 }
+// Transkript und Dialog liegen NUR im Arbeitsspeicher und werden nie gespeichert.
+// Gespeichert wird nur, was daraus abgeleitet wird: Aufgaben, Stichpunkte, Erkenntnisse.
+const memText = {}, memChat = {};
+const textOf = e => memText[e.id] || e.text || ''; // e.text nur noch bei alten Einträgen
+const chatOf = e => memChat[e.id] || (memChat[e.id] = []);
+// Sichtbarer Verarbeitungsstand je Eintrag (stt, todo, ai: run | ok | err | skip | nogpu)
+const pipe = (id, p) => { ui.pipe[id] = { ...(ui.pipe[id] || {}), ...p }; renderSoft(); };
+// Fehlerprotokoll für die Diagnose (nur Fehlermeldungen, nie Inhalte)
+const diag = (() => { try { return JSON.parse(localStorage.getItem('bujo.diag') || '[]'); } catch { return []; } })();
+function logErr(step, err) {
+  diag.push(`${new Date().toISOString().slice(0, 19)} ${step}: ${String(err?.message || err).slice(0, 200)}`);
+  while (diag.length > 15) diag.shift();
+  try { localStorage.setItem('bujo.diag', JSON.stringify(diag)); } catch {}
+}
 // Sofort nach der Aufnahme: Vorhaben aus dem Text als Aufgaben übernehmen (ohne KI).
 // Muss innerhalb von mut() laufen. Gibt die Zahl neuer Aufgaben zurück.
-function addAutoTodos(e) {
-  if (!e?.text || e.ruled) return 0;
+function addAutoTodos(e, text) {
+  if (!text || e.ruled) return 0;
   e.ruled = true;
   let n = 0;
-  for (const t of extractTodos(e.text)) if (!S.todos.some(x => x.src === e.id && sameTodo(x.text, t))) { S.todos.push(mkTodo(t, e.ts, e.id, 'auto')); n++; }
+  for (const t of extractTodos(text)) if (!S.todos.some(x => x.src === e.id && sameTodo(x.text, t))) { S.todos.push(mkTodo(t, e.ts, e.id, 'auto')); n++; }
   return n;
 }
 // Nach der KI-Zusammenfassung: bessere Formulierungen übernehmen, fehlende Aufgaben ergänzen, nichts doppelt.
@@ -242,7 +256,7 @@ async function finishRec(r) {
   if (!KEY) return;
   if (!blob.size) { render(); return toast('Es kam kein Ton an. Prüfe, ob das Mikrofon erlaubt ist.'); }
   if (r.target === 'entry') {
-    const e = { id: uid(), date: ymd(addD(today(), ui.d)), ts: Date.now(), text: '', audio: true, dur, chat: [] };
+    const e = { id: uid(), date: ymd(addD(today(), ui.d)), ts: Date.now(), audio: true, dur };
     await storeAudio(e.id, blob);
     mut(() => S.entries.push(e));
     if (S.set.ai && S.set.autoStt) runSTT(e.id, blob, { dialog: r.dialog });
@@ -257,7 +271,7 @@ async function finishRec(r) {
     catch (e) { toast('Spracherkennung: ' + e.message); }
     delete ui.busy[id];
     const e = S.entries.find(x => x.id === id), box = $('#talkin'), prev = box?.value.trim() || '';
-    if (e && t) { mut(() => entryById(id)?.chat.push({ role: 'user', content: (prev ? prev + ' ' : '') + t })); talkStep(id); }
+    if (e && t) { chatOf(e).push({ role: 'user', content: (prev ? prev + ' ' : '') + t }); talkStep(id); }
     else renderSoft();
   }
 }
@@ -304,32 +318,52 @@ try {
 // laufende KI-Schritte dürfen danach nicht in veraltete Objekte schreiben.
 const entryById = id => S?.entries.find(x => x.id === id);
 async function runSTT(id, blob, opts = {}) {
-  const e = S.entries.find(x => x.id === id); if (!e) return;
-  ui.busy[id] = 'Wandle Sprache in Text um …'; renderSoft();
+  if (!entryById(id)) return;
+  pipe(id, { stt: 'run', todo: '', ai: '' }); ui.busy[id] = 'Erkenne Text …'; renderSoft();
+  let t = '';
   try {
     blob = blob || await loadAudio(id);
+    if (!blob) throw new Error('Die Aufnahme ist nicht mehr da.');
     const pcm = await AI.toPCM(blob);
     await AI.loadSTT(S.set.stt);
-    const t = await AI.transcribe(pcm);
-    delete ui.busy[id];
-    let added = 0;
-    mut(() => { const c = entryById(id); if (c) { c.text = t || c.text; added = addAutoTodos(c); } });
-    todoToast(added);
-    const gpuOk = (await AI.gpuInfo()).ok;
-    if (t && S.set.autoSum && gpuOk) await runSum(id);
-    if (t && opts.dialog && !gpuOk) toast('Rückfragen brauchen WebGPU, das dein Browser nicht hat.');
-    if (t && opts.dialog && gpuOk) { ui.talk = id; render(); await talkStep(id); document.getElementById('e-' + id)?.querySelector('.talk')?.scrollIntoView({ behavior: 'smooth', block: 'center' }); }
-  } catch (err) { delete ui.busy[id]; renderSoft(); toast('Spracherkennung: ' + err.message); }
+    t = (await AI.transcribe(pcm) || '').trim();
+    if (!t) throw new Error('Es wurde keine Sprache erkannt.');
+  } catch (err) {
+    delete ui.busy[id]; logErr('Spracherkennung', err);
+    pipe(id, { stt: 'err' });
+    mut(() => { const c = entryById(id); if (c) c.err = 'Text konnte nicht erkannt werden: ' + (err.message || err); });
+    return;
+  }
+  delete ui.busy[id];
+  memText[id] = t; pipe(id, { stt: 'ok' });
+  await processText(id, opts);
+}
+// Aus dem Text (nur im Speicher) Aufgaben und Zusammenfassung ableiten, danach den Text verwerfen.
+async function processText(id, opts = {}) {
+  let added = 0;
+  mut(() => { const c = entryById(id); if (c) { delete c.err; added = addAutoTodos(c, memText[id]); c.nAuto = added; } });
+  pipe(id, { todo: 'ok' }); todoToast(added);
+  const gpuOk = (await AI.gpuInfo()).ok;
+  if (S.set.ai && S.set.autoSum && gpuOk) await runSum(id); else pipe(id, { ai: gpuOk ? 'skip' : 'nogpu' });
+  if (opts.dialog && !gpuOk) toast('Rückfragen brauchen WebGPU, das dein Browser nicht hat.');
+  if (opts.dialog && gpuOk) { ui.talk = id; render(); await talkStep(id); document.getElementById('e-' + id)?.querySelector('.talk')?.scrollIntoView({ behavior: 'smooth', block: 'center' }); }
+  await finishEntry(id);
+}
+async function finishEntry(id) {
+  const c = entryById(id);
+  if (c?.audio && !S.set.keepAudio) { await idb.del('audio', id).catch(() => {}); mut(() => { const x = entryById(id); if (x) x.audio = false; }); }
+  if (ui.talk !== id) delete memText[id];
 }
 async function runSum(id) {
-  const e = S.entries.find(x => x.id === id); if (!e?.text) return toast('Dieser Eintrag hat noch keinen Text.');
-  ui.busy[id] = 'Fasse zusammen …'; renderSoft();
+  const e = entryById(id), text = e && textOf(e);
+  if (!text) return toast('Der Text dieser Aufnahme wurde schon verworfen.');
+  ui.busy[id] = 'Fasse zusammen …'; pipe(id, { ai: 'run' });
   try {
     await ensureLLM();
     const out = await AI.complete([{ role: 'system', content: SYS }, { role: 'user', content:
 `Hier ist ein gesprochener Tagebucheintrag (automatisch transkribiert, kann Fehler enthalten):
 """
-${e.text.slice(0, 6000)}
+${text.slice(0, 6000)}
 """
 Antworte genau in diesem Format, auf Deutsch, und erfinde nichts dazu:
 KERNPUNKTE:
@@ -353,16 +387,16 @@ NÄCHSTE SCHRITTE:
       e.next = lines(sec('N(?:Ä|AE)CHSTE SCHRITTE')).slice(0, 3);
       added = mergeAiTodos(e, e.tasks);
     });
-    todoToast(added);
-  } catch (err) { delete ui.busy[id]; renderSoft(); if (err.message !== 'KI nicht eingerichtet') toast('KI: ' + err.message); }
+    todoToast(added); pipe(id, { ai: 'ok' });
+  } catch (err) { delete ui.busy[id]; logErr('Zusammenfassung', err); pipe(id, { ai: 'err', aiMsg: err.message }); }
 }
 function talkMsgs(e) {
   const intro = `Mein Tagebucheintrag vom ${fD(pd(e.date), { day: 'numeric', month: 'long', year: 'numeric' })}:
 """
-${(e.text || '').slice(0, 3500)}
+${(textOf(e) || (e.points || []).join('\n')).slice(0, 3500)}
 """
 Lass uns das systemisch durchgehen. Spiegle in ein, zwei Sätzen, was du verstehst, und stell mir eine oder zwei Rückfragen, die mir helfen, das besser zu verstehen.`;
-  return [{ role: 'system', content: SYS_TALK }, { role: 'user', content: intro }, ...e.chat.slice(-12)];
+  return [{ role: 'system', content: SYS_TALK }, { role: 'user', content: intro }, ...chatOf(e).slice(-12)];
 }
 async function talkStep(id) {
   const e = S.entries.find(x => x.id === id); if (!e) return;
@@ -370,22 +404,22 @@ async function talkStep(id) {
   try {
     await ensureLLM();
     let msgs = talkMsgs(e);
-    if (msgs[2]?.role === 'assistant' && e.chat.length > 12) msgs.splice(2, 1);
+    if (msgs[2]?.role === 'assistant' && chatOf(e).length > 12) msgs.splice(2, 1);
     const out = await AI.complete(msgs, { max: 320, onText: t => { ui.stream = t; const s = $('#stream'); if (s) s.textContent = t || '…'; } });
     delete ui.busy[id]; ui.stream = '';
-    mut(() => entryById(id)?.chat.push({ role: 'assistant', content: out || '(keine Antwort)' }));
-  } catch (err) { delete ui.busy[id]; renderSoft(); if (err.message !== 'KI nicht eingerichtet') toast('KI: ' + err.message); }
+    chatOf(e).push({ role: 'assistant', content: out || '(keine Antwort)' }); renderSoft();
+  } catch (err) { delete ui.busy[id]; logErr('Dialog', err); renderSoft(); if (err.message !== 'KI nicht eingerichtet') toast('KI: ' + err.message); }
 }
 async function runInsight(id) {
-  const e = S.entries.find(x => x.id === id); if (!e?.chat.length) return;
+  const e = entryById(id); if (!e || !chatOf(e).length) return;
   ui.busy[id] = 'Hält Erkenntnisse fest …'; renderSoft();
   try {
     await ensureLLM();
-    const conv = e.chat.map(m => (m.role === 'user' ? 'Ich: ' : 'Begleiter: ') + m.content).join('\n');
+    const conv = chatOf(e).map(m => (m.role === 'user' ? 'Ich: ' : 'Begleiter: ') + m.content).join('\n');
     const out = await AI.complete([{ role: 'system', content: SYS }, { role: 'user', content:
 `Fasse dieses systemische Gespräch über meinen Tagebucheintrag in 3 bis 5 kurzen Stichpunkten zusammen: sichtbar gewordene Muster und Wechselwirkungen, was mir wichtig ist, und ein möglicher kleiner nächster Schritt. Erfinde nichts.
 
-Eintrag: ${(e.text || '').slice(0, 2000)}
+Eintrag: ${(textOf(e) || (e.points || []).join('; ')).slice(0, 2000)}
 
 Gespräch:
 ${conv.slice(-5000)}` }], { max: 350, temp: 0.3 });
@@ -467,7 +501,7 @@ function vHeute() {
 const when = t => t.at ? { d: new Date(t.at), hasTime: !!t.hasTime } : null;
 function todoRow(t) {
   const w = when(t), i = S.todos.filter(x => !x.done).indexOf(t), n = S.todos.filter(x => !x.done).length;
-  return `<li class="${t.done ? 'x' : ''}"><button class="sig" data-a="tdone" data-id="${t.id}" aria-label="${t.done ? 'Wieder öffnen' : 'Erledigt'}">${t.done ? '×' : '•'}</button>
+  return `<li class="${t.done ? 'x' : ''}${!t.done && t.origin !== 'user' && Date.now() - t.ts < 90000 ? ' new' : ''}"><button class="sig" data-a="tdone" data-id="${t.id}" aria-label="${t.done ? 'Wieder öffnen' : 'Erledigt'}">${t.done ? '×' : '•'}</button>
   <span class="t">${esc(t.text)}${w ? ` <span class="when">${whenLabel(w)}${t.cal === 'yes' ? ' · im Kalender' : ''}</span>` : ''}</span>
   ${!t.done ? `<button class="mini" data-a="tup" data-id="${t.id}" aria-label="Nach oben" ${i === 0 ? 'disabled' : ''}>↑</button><button class="mini" data-a="tdn" data-id="${t.id}" aria-label="Nach unten" ${i === n - 1 ? 'disabled' : ''}>↓</button>` : ''}
   ${w && !t.done && t.cal ? `<button class="mini" data-a="tcal2" data-id="${t.id}" aria-label="In den Kalender">${ICON.today}</button>` : ''}
@@ -481,25 +515,36 @@ function calForm(t) {
   <select id="tc2-a" aria-label="Erinnerung"><option value="0">Erinnerung zur Startzeit</option><option value="15" selected>15 Min vorher</option><option value="60">1 Std vorher</option><option value="1440">1 Tag vorher</option></select>
   <div class="row"><button class="btn hi">Eintragen</button><button type="button" class="ghost" data-a="tcalx">Abbrechen</button></div></form>`;
 }
+function pipeLine(e) {
+  const p = ui.pipe[e.id]; if (!p) return '';
+  const icon = st => ({ run: '…', ok: '✓', err: '✗' }[st] || '');
+  const steps = [];
+  if (p.stt) steps.push([p.stt, p.stt === 'ok' ? 'Text erkannt (wird nicht gespeichert)' : p.stt === 'run' ? 'Text wird erkannt' : 'Texterkennung fehlgeschlagen']);
+  if (p.todo) steps.push([p.todo, e.nAuto ? `${e.nAuto} ${e.nAuto === 1 ? 'Aufgabe' : 'Aufgaben'} erkannt` : 'Keine Aufgaben erkannt']);
+  if (p.ai === 'run') steps.push(['run', 'Zusammenfassung läuft']);
+  else if (p.ai === 'ok') steps.push(['ok', 'Zusammengefasst']);
+  else if (p.ai === 'err') steps.push(['err', 'Zusammenfassung fehlgeschlagen: ' + (p.aiMsg || '')]);
+  else if (p.ai === 'nogpu') steps.push(['', 'Zusammenfassung braucht WebGPU (fehlt hier)']);
+  return `<ul class="pipe">${steps.map(([st, t]) => `<li class="${st}"><b>${icon(st)}</b> ${esc(t)}</li>`).join('')}</ul>`;
+}
 function entryMini(e) {
-  const busy = ui.busy[e.id];
-  const editing = ui.edit === e.id;
-  return `<article class="entry mini-e" id="e-${e.id}"><header><time>${ui.tab === 'buch' ? fD(pd(e.date), { weekday: 'short', day: 'numeric', month: 'numeric' }) + ' · ' : ''}${hm(e.ts)}</time>
+  const busy = ui.busy[e.id], mine = S.todos.filter(t => t.src === e.id), canTalk = !!(memText[e.id] || e.points?.length || e.text);
+  const full = ui.tab === 'buch';
+  return `<article class="entry mini-e" id="e-${e.id}"><header><time>${full ? fD(pd(e.date), { weekday: 'short', day: 'numeric', month: 'numeric' }) + ' · ' : ''}${hm(e.ts)}</time>
     ${e.audio ? `<button class="ghost" data-a="play" data-id="${e.id}">${ui.play === e.id ? '■ Stopp' : '▶ anhören'}</button>` : ''}
     ${busy ? `<span class="busy">${esc(busy)}</span>` : ''}</header>
+    ${pipeLine(e)}
+    ${e.err ? `<p class="note err">${esc(e.err)} ${e.audio ? `<button class="ghost" data-a="stt" data-id="${e.id}" ${busy ? 'disabled' : ''}>Nochmal versuchen</button>` : ''}</p>` : ''}
     ${busy === 'Fasse zusammen …' ? `<p class="txt muted" id="live-${e.id}">${esc(ui.live[e.id] || '')}</p>` : ''}
-    ${editing ? `<form data-f="edit" data-id="${e.id}" class="write"><textarea id="edtxt" rows="6">${esc(e.text)}</textarea><div class="row"><button class="btn">Speichern</button><button type="button" class="ghost" data-a="editx">Abbrechen</button></div></form>` : ''}
-    ${e.points?.length ? `<ul class="pts">${e.points.map(x => `<li>${esc(x)}</li>`).join('')}</ul>` : e.sum ? `<p>${esc(e.sum)}</p>` : (!busy && e.text && !editing ? `<p class="txt">${esc(e.text)}</p>` : '')}
+    ${full && mine.length ? `<p class="lbl">Aufgaben</p><ul class="pts">${mine.map(t => `<li>${t.done ? '<s>' + esc(t.text) + '</s>' : esc(t.text)}</li>`).join('')}</ul>` : ''}
+    ${e.points?.length ? `<details id="pt-${e.id}" ${full ? 'open' : ''}><summary>Zusammenfassung</summary><ul class="pts">${e.points.map(x => `<li>${esc(x)}</li>`).join('')}</ul></details>` : ''}
+    ${e.text ? `<details id="ft-${e.id}"><summary>Alter gespeicherter Text</summary><p class="txt">${esc(e.text)}</p></details>` : ''}
     ${e.insight ? `<p class="lbl">Erkenntnisse</p><p class="txt">${esc(e.insight)}</p>` : ''}
     ${e.next?.length ? `<p class="lbl">Vorschläge</p><ul class="next">${e.next.map((t, i) => `<li><span>→ ${esc(t)}</span><button class="ghost" data-a="n2t" data-id="${e.id}" data-i="${i}">+ Aufgabe</button></li>`).join('')}</ul>` : ''}
-    ${!S.set.ai && !busy && !e.sum ? '<p class="hint">Automatische Zusammenfassung: in den Einstellungen die lokale KI einschalten.</p>' : ''}
-    <div class="acts">${e.text ? `<button class="ghost" data-a="talk" data-id="${e.id}" ${busy ? 'disabled' : ''}>${ui.talk === e.id ? 'Dialog schließen' : 'Weiter darüber sprechen'}</button>` : ''}
-    ${e.text && e.sum ? `<details id="ft-${e.id}"><summary>Volltext</summary><p class="txt">${esc(e.text)}</p></details>` : ''}
+    <div class="acts">${canTalk ? `<button class="ghost" data-a="talk" data-id="${e.id}" ${busy ? 'disabled' : ''}>${ui.talk === e.id ? 'Dialog schließen' : 'Weiter darüber sprechen'}</button>` : ''}
     <details class="more" id="more-${e.id}"><summary aria-label="Mehr Aktionen">mehr</summary><div class="row">
-      ${e.audio && !e.text ? `<button class="ghost" data-a="stt" data-id="${e.id}" ${busy ? 'disabled' : ''}>In Text umwandeln</button>` : ''}
-      ${e.text ? `<button class="ghost" data-a="sum" data-id="${e.id}" ${busy ? 'disabled' : ''}>${e.sum ? 'Neu zusammenfassen' : 'Zusammenfassen'}</button>` : ''}
-      ${e.chat?.length > 1 ? `<button class="ghost" data-a="ins" data-id="${e.id}" ${busy ? 'disabled' : ''}>Erkenntnisse festhalten</button>` : ''}
-      <button class="ghost" data-a="edit" data-id="${e.id}">Text bearbeiten</button>
+      ${memText[e.id] || e.text ? `<button class="ghost" data-a="sum" data-id="${e.id}" ${busy ? 'disabled' : ''}>${e.points?.length ? 'Neu zusammenfassen' : 'Zusammenfassen'}</button>` : ''}
+      ${chatOf(e).length > 1 ? `<button class="ghost" data-a="ins" data-id="${e.id}" ${busy ? 'disabled' : ''}>Erkenntnisse festhalten</button>` : ''}
       <button class="ghost" data-a="edel" data-id="${e.id}">Eintrag löschen</button></div></details></div>
     ${ui.talk === e.id ? talkPanel(e) : ''}</article>`;
 }
@@ -546,46 +591,13 @@ function logItem(it, key) {
   ${it.t === 'task' && !it.done ? `<button class="mini" data-a="lmig" data-d="${key}" data-i="${it.id}" title="Auf morgen verschieben" aria-label="Auf morgen verschieben">›</button>` : ''}
   <button class="mini" data-a="ldel" data-d="${key}" data-i="${it.id}" title="Löschen" aria-label="Löschen">✕</button></li>`;
 }
-function entryCard(e) {
-  const busy = ui.busy[e.id];
-  const editing = ui.edit === e.id;
-  return `<article class="entry" id="e-${e.id}"><header><time>${hm(e.ts)}</time>
-    ${ui.tab === 'buch' ? `<span class="muted small">${fD(pd(e.date), { weekday: 'short', day: 'numeric', month: 'short' })}</span>` : ''}
-    ${e.audio ? `<button class="ghost" data-a="play" data-id="${e.id}">${ui.play === e.id ? '■ Stopp' : '▶ Anhören'} (${mmss(e.dur || 0)})</button>` : ''}
-    ${busy ? `<span class="chip busy">${esc(busy)}</span>` : ''}</header>
-    ${busy === 'Fasse zusammen …' ? `<div class="sum"><b>Zusammenfassung entsteht …</b><p class="txt muted" id="live-${e.id}">${esc(ui.live[e.id] || '')}</p></div>` : ''}
-    ${e.sum ? `<div class="sum"><b>Zusammenfassung</b>${e.points?.length ? `<ul class="pts">${e.points.map(x => `<li>${esc(x)}</li>`).join('')}</ul>` : `<p>${esc(e.sum)}</p>`}${(e.topics || []).map(t => `<span class="chip">${esc(t)}</span> `).join('')}
-      ${e.tasks?.length ? `<p class="lbl">Deine Vorhaben</p><ul class="tasks">${e.tasks.map((t, i) => taskRow(e, t, i, 'tasks')).join('')}</ul>` : ''}</div>
-      ${e.next?.length ? `<div class="nxt"><b>So könntest du weitermachen</b><ul class="tasks">${e.next.map((t, i) => taskRow(e, t, i, 'next')).join('')}</ul></div>` : ''}` : ''}
-    ${editing ? `<form data-f="edit" data-id="${e.id}" class="write"><textarea id="edtxt" rows="6">${esc(e.text)}</textarea><div class="row"><button type="button" class="ghost" data-a="editx">Abbrechen</button><button class="btn">Speichern</button></div></form>`
-      : e.text ? (e.sum ? `<details><summary>Volltext</summary><p class="txt">${esc(e.text)}</p></details>` : `<p class="txt">${esc(e.text)}</p>`) : (busy ? '' : '<p class="muted small">Noch kein Text zu dieser Aufnahme.</p>')}
-    ${e.insight ? `<div class="ins"><b>Erkenntnisse aus dem Dialog</b><p class="txt">${esc(e.insight)}</p></div>` : ''}
-    <div class="acts">
-      ${e.audio && !e.text ? `<button class="ghost" data-a="stt" data-id="${e.id}" ${busy ? 'disabled' : ''}>In Text umwandeln</button>` : ''}
-      ${e.text ? `<button class="ghost" data-a="sum" data-id="${e.id}" ${busy ? 'disabled' : ''}>${e.sum ? 'Neu zusammenfassen' : 'Zusammenfassen'}</button>
-      <button class="ghost" data-a="talk" data-id="${e.id}" ${busy ? 'disabled' : ''}>${ui.talk === e.id ? 'Dialog schließen' : 'Systemisch durchdenken'}</button>` : ''}
-      ${e.text && localVoices().length ? `<button class="ghost" data-a="speak" data-id="${e.id}">Vorlesen</button>` : ''}
-      <button class="ghost" data-a="edit" data-id="${e.id}">Bearbeiten</button>
-      <button class="ghost" data-a="edel" data-id="${e.id}">Löschen</button>
-    </div>${ui.talk === e.id ? talkPanel(e) : ''}</article>`;
-}
-function taskRow(e, t, i, k) {
-  const w = parseWhen(t, new Date(e.ts)), cid = `${e.id}:${k}:${i}`, logged = k === 'tasks' && e.logged?.[i];
-  return `<li><span>${k === 'next' ? '→' : '•'} ${esc(t)}${logged ? `<span class="m">✓ im Daily Log ${logged === ymd(today()) ? 'von heute' : 'am ' + fD(pd(logged), { weekday: 'short', day: 'numeric', month: 'numeric' })}</span>` : ''}</span>
-  ${w ? `<button class="ghost cal" data-a="tcal" data-c="${cid}">${ICON.today} ${whenLabel(w)}</button>` : ''}
-  <button class="ghost" data-a="t2g" data-id="${e.id}" data-i="${i}" data-k="${k}">+ Wochenziel</button>${logged ? '' : `<button class="ghost" data-a="t2l" data-id="${e.id}" data-i="${i}" data-k="${k}">+ Daily Log</button>`}
-  ${ui.tcal === cid && w ? `<form data-f="tcal" data-id="${e.id}" data-i="${i}" data-k="${k}" class="calf" style="width:100%;padding-left:0"><span class="small" style="width:100%"><b>Kalendereintrag anlegen?</b> Prüf kurz Titel, Tag und Uhrzeit.</span>
-    <input type="text" id="tc-n" value="${esc(t)}" aria-label="Titel" style="flex-basis:100%"><input type="date" id="tc-d" value="${ymd(w.d)}" aria-label="Datum"><input type="time" id="tc-t" value="${pad(w.d.getHours())}:${pad(w.d.getMinutes())}" aria-label="Uhrzeit">
-    <select id="tc-a" aria-label="Erinnerung"><option value="0">Erinnerung zur Startzeit</option><option value="15" selected>15 Min vorher</option><option value="60">1 Std vorher</option><option value="1440">1 Tag vorher</option></select>
-    <button class="btn hi">Ja, eintragen</button><button type="button" class="ghost" data-a="tcalx">Nein</button></form>` : ''}</li>`;
-}
 function talkPanel(e) {
   const busy = ui.busy[e.id];
-  return `<div class="talk"><p class="muted small">Systemischer Dialog · läuft lokal auf deinem Gerät</p>
-  <ol class="msgs">${e.chat.map(m => `<li class="${m.role}">${esc(m.content)}</li>`).join('')}${busy === 'Denkt nach …' ? `<li class="assistant" id="stream">${esc(ui.stream || '…')}</li>` : ''}</ol>
+  return `<div class="talk"><p class="muted small">Systemischer Dialog · läuft lokal, wird nicht gespeichert (nur die Erkenntnisse, wenn du sie festhältst)</p>
+  <ol class="msgs">${chatOf(e).map(m => `<li class="${m.role}">${esc(m.content)}</li>`).join('')}${busy === 'Denkt nach …' ? `<li class="assistant" id="stream">${esc(ui.stream || '…')}</li>` : ''}</ol>
   <form data-f="talk" data-id="${e.id}" class="write"><textarea id="talkin" rows="3" placeholder="Deine Antwort …"></textarea>
   <div class="row">${canRec ? `<button type="button" class="btn ${ui.rec === 'talk:' + e.id ? 'warn' : 'hi'}" data-a="trec" data-id="${e.id}">${ui.rec === 'talk:' + e.id ? '■ Fertig' : 'Antwort sprechen'}</button>` : ''}<span class="grow"></span>
-  ${e.chat.length > 1 ? `<button type="button" class="ghost" data-a="ins" data-id="${e.id}" ${busy ? 'disabled' : ''}>Erkenntnisse festhalten</button>` : ''}
+  ${chatOf(e).length > 1 ? `<button type="button" class="ghost" data-a="ins" data-id="${e.id}" ${busy ? 'disabled' : ''}>Erkenntnisse festhalten</button>` : ''}
   <button class="btn" ${busy ? 'disabled' : ''}>Senden</button></div></form></div>`;
 }
 
@@ -597,7 +609,7 @@ function vBuch() {
 }
 function entryList() {
   const q = ui.q.trim().toLowerCase();
-  const list = S.entries.filter(e => !q || [e.text, e.sum, e.insight, ...(e.topics || []), ...(e.next || [])].join(' ').toLowerCase().includes(q)).sort((a, b) => b.ts - a.ts);
+  const list = S.entries.filter(e => !q || [e.sum, e.insight, ...(e.topics || []), ...(e.next || []), ...S.todos.filter(t => t.src === e.id).map(t => t.text)].join(' ').toLowerCase().includes(q)).sort((a, b) => b.ts - a.ts);
   if (!list.length) return `<p class="empty">${q ? 'Nichts gefunden.' : 'Noch keine Einträge. Auf „Heute“ kannst du loslegen.'}</p>`;
   return list.map(entryMini).join('');
 }
@@ -712,6 +724,7 @@ function vSet() {
   <h3>Spracherkennung</h3>
   ${Object.entries(AI.STT).map(([k, m]) => `<label class="opt"><input type="radio" name="stt" value="${k}" data-a="setstt" ${S.set.stt === k ? 'checked' : ''}><span><b>${m.label} · ${m.size}</b></span></label>`).join('')}
   <label class="opt"><input type="checkbox" data-a="setauto" data-k="autoSum" ${S.set.autoSum ? 'checked' : ''}><span><b>Automatisch zusammenfassen</b><span class="muted small">Aus: nur Text, keine Stichpunkte und Aufgaben</span></span></label>
+  <label class="opt"><input type="checkbox" data-a="setauto" data-k="keepAudio" ${S.set.keepAudio ? 'checked' : ''}><span><b>Sprachaufnahme zum Anhören behalten</b><span class="muted small">Aus: Nach der Auswertung wird die Aufnahme gelöscht. Der erkannte Text wird nie gespeichert, nur Aufgaben und Zusammenfassung.</span></span></label>
   ${S.set.ai ? '<button class="ghost" data-a="aidel">Heruntergeladene Modelle löschen</button>' : ''}
   </section>
 <section class="sec"><h2>Anmeldung</h2>
@@ -731,10 +744,13 @@ function vSet() {
   <ul class="priv">
     <li>Alle Einträge, Aufnahmen und Ziele liegen <b>verschlüsselt (AES-256)</b> nur auf diesem Gerät. Ohne dein Passwort kann sie niemand lesen — auch nicht das Betriebssystem, Backups oder ein Anbieter.</li>
     <li>Die App schickt <b>keine Daten ins Internet</b>. Eine Sicherheitsregel im Code erlaubt nur das einmalige Herunterladen der KI-Modelle (von Hugging Face und GitHub). Dabei wird nichts von dir gesendet.</li>
-    <li>Spracherkennung, Zusammenfassung und Dialog laufen mit einer <b>lokalen KI</b> auf deinem Gerät.</li>
+    <li>Spracherkennung, Zusammenfassung und Dialog laufen mit einer <b>lokalen KI</b> auf deinem Gerät. Der erkannte Text wird <b>nie gespeichert</b>, nur die Aufgaben und die Zusammenfassung daraus.</li>
     <li>Kalender-Erinnerungen sind Dateien, die du selbst in deinen Kalender übernimmst. Nur der Titel des Ziels landet dort.</li>
     <li>Passwort vergessen heißt Daten weg. Es gibt keine Hintertür. Mach ab und zu ein verschlüsseltes Backup.</li>
   </ul></section>
+  ${S.entries.some(e => e.text) ? `<section class="sec"><h2>Alte Texte</h2><p>${S.entries.filter(e => e.text).length} ältere Einträge enthalten noch den gesprochenen Text. Neue Aufnahmen speichern keinen Text mehr.</p><button class="btn alt" data-a="purgetext">Alte Texte löschen</button></section>` : ''}
+  <section class="sec"><h2>Diagnose</h2><p class="small muted">Hilft bei der Fehlersuche. Enthält keine Einträge, nur Technik und Fehlermeldungen.</p>
+  <pre class="diag" id="diag">${esc(diagText())}</pre><button class="btn alt" data-a="diagcopy">Diagnose kopieren</button></section>
   <section class="sec"><h2>Abmelden</h2><p>Beim nächsten Öffnen brauchst du dann dein Passwort${'' }.</p><button class="btn alt" data-a="lock">Abmelden</button></section>
   <section class="sec"><h2>Alles löschen</h2><p>Löscht Tagebuch, Aufnahmen und Ziele unwiderruflich von diesem Gerät.</p>
   <button class="btn warn" data-a="wipe">${ui.sure === 'wipe' ? 'Wirklich alles löschen? Nochmal tippen' : 'Alles löschen'}</button></section>`;
@@ -861,14 +877,12 @@ document.addEventListener('click', async ev => {
     case 'lmig': mut(() => { const L = S.log[D.d], it = L?.items.find(x => x.id === D.i); if (!it) return; it.done = 'mig'; const nk = ymd(addD(pd(D.d), 1)); const N = S.log[nk] || (S.log[nk] = { items: [], mood: 0 }); N.items.push({ id: uid(), t: 'task', text: it.text, done: false }); }); toast('Auf morgen verschoben'); break;
     case 'mood': mut(() => { const k = ymd(addD(today(), ui.d)); const L = S.log[k] || (S.log[k] = { items: [], mood: 0 }); L.mood = L.mood === +D.v ? 0 : +D.v; }); break;
     case 'play': play(D.id); break;
-    case 'stt': if (!S.set.ai) toast('Schalte die lokale KI in den Einstellungen ein.'); else runSTT(D.id); break;
+    case 'stt': if (!S.set.ai) toast('Schalte die lokale KI in den Einstellungen ein.'); else runSTT(D.id, null, {}); break;
     case 'sum': runSum(D.id); break;
-    case 'talk': if (ui.talk === D.id) { ui.talk = null; render(); } else { ui.talk = D.id; render(); const e = E(D.id); if (e && !e.chat.length) talkStep(D.id); } break;
+    case 'talk': if (ui.talk === D.id) { ui.talk = null; delete memText[D.id]; delete memChat[D.id]; render(); } else { ui.talk = D.id; render(); const e = E(D.id); if (e && !chatOf(e).length) talkStep(D.id); } break;
     case 'ins': runInsight(D.id); break;
-    case 'speak': { const e = E(D.id); speak(e.sum ? 'Zusammenfassung. ' + e.sum : e.text); break; }
-    case 'edit': ui.edit = D.id; render(); $('#edtxt')?.focus(); break;
-    case 'editx': ui.edit = null; render(); break;
-    case 'edel': mut(() => { S.entries = S.entries.filter(x => x.id !== D.id); }); idb.del('audio', D.id).catch(() => {}); toast('Eintrag gelöscht'); break;
+    case 'speak': { const e = E(D.id); if (e?.sum) speak('Zusammenfassung. ' + e.sum); break; }
+    case 'edel': mut(() => { S.entries = S.entries.filter(x => x.id !== D.id); }); delete memText[D.id]; delete memChat[D.id]; idb.del('audio', D.id).catch(() => {}); toast('Eintrag gelöscht — Aufgaben bleiben'); break;
     case 't2g': { const e = E(D.id), t = e?.[D.k || 'tasks']?.[+D.i]; if (t) { mut(() => S.goals.push({ id: uid(), scope: 'w', period: curPeriod('w', 0), text: t, status: 'open' })); toast('Als Wochenziel gespeichert'); } break; }
     case 't2l': { const e = E(D.id), t = e?.[D.k || 'tasks']?.[+D.i]; if (t) { mut(() => { const k = ymd(today()); const L = S.log[k] || (S.log[k] = { items: [], mood: 0 }); L.items.push({ id: uid(), t: 'task', text: t, done: false }); }); toast('Im Daily Log von heute'); } break; }
     case 'tcal': ui.tcal = ui.tcal === D.c ? null : D.c; render(); break;
@@ -910,6 +924,8 @@ document.addEventListener('click', async ev => {
       download(`Challenge ${fileSafe(c.name)}.ics`, ics({ title: c.name, desc: `Challenge: ${c.days} Tage`, start: st, mins: 15, rrule: `FREQ=DAILY;COUNT=${c.days}` }), 'text/calendar'); toast('Termin-Datei geladen.'); break; }
     case 'aiload': S.set.ai = true; save(); render(); prepareAI(); break;
     case 'biooff': await idb.del('kv', 'bio'); if (remember) await keepSession(true); ui.bio = false; render(); toast(BIO_NAME + ' ausgeschaltet'); break;
+    case 'purgetext': mut(() => { for (const e of S.entries) delete e.text; }); toast('Alte Texte gelöscht'); break;
+    case 'diagcopy': try { await navigator.clipboard.writeText(diagText()); toast('Diagnose kopiert'); } catch { toast('Kopieren ging nicht. Markiere den Text und kopiere ihn.'); } break;
     case 'aitoggle': S.set.ai = !S.set.ai; save(); render(); toast(S.set.ai ? 'KI eingeschaltet' : 'KI ausgeschaltet'); break;
     case 'aidel': await AI.deleteModels(); S.set.ai = false; save(); render(); toast('Modelle gelöscht'); break;
     case 'bak': backup(D.v === '1'); break;
@@ -983,21 +999,17 @@ document.addEventListener('submit', async ev => {
   if (!KEY) return;
   if (k === 'entry') {
     const t = v('draft'); if (!t) return;
-    const e = { id: uid(), date: ymd(addD(today(), ui.d)), ts: Date.now(), text: t, audio: false, chat: [] };
-    let added = 0;
-    mut(() => { S.entries.push(e); S.draft = ''; added = addAutoTodos(e); });
-    todoToast(added);
-    if (S.set.ai && S.set.autoSum && AI.st.gpu?.ok !== false) runSum(e.id);
+    const e = { id: uid(), date: ymd(addD(today(), ui.d)), ts: Date.now(), audio: false };
+    memText[e.id] = t;
+    mut(() => { S.entries.push(e); S.draft = ''; });
+    processText(e.id);
   } else if (k === 'log') {
     const t = v('logtxt'); if (!t) return;
     mut(() => { const key = ymd(addD(today(), ui.d)); const L = S.log[key] || (S.log[key] = { items: [], mood: 0 }); L.items.push({ id: uid(), t: ui.lt, text: t, done: false }); });
     $('#logtxt')?.focus();
-  } else if (k === 'edit') {
-    const e = S.entries.find(x => x.id === f.dataset.id); const t = val('edtxt').trim();
-    mut(() => { if (e) { e.text = t; } ui.edit = null; });
   } else if (k === 'talk') {
     const e = S.entries.find(x => x.id === f.dataset.id); const t = v('talkin'); if (!e || !t || ui.busy[e.id]) return;
-    mut(() => e.chat.push({ role: 'user', content: t }));
+    chatOf(e).push({ role: 'user', content: t }); renderSoft();
     talkStep(e.id);
   } else if (k === 'goal') {
     const t = v('g-' + f.dataset.s); if (!t) return;
@@ -1055,6 +1067,16 @@ document.addEventListener('submit', async ev => {
   }
 });
 
+function diagText() {
+  const a = AI.st, g = a.gpu;
+  return [`App: ${document.querySelector('script[src="app.js"]') ? 'web' : '?'} · Cache ${navigator.serviceWorker?.controller ? 'aktiv' : 'aus'}`,
+    `Browser: ${navigator.userAgent.replace(/\s*\(KHTML[^)]*\)/, '').slice(0, 160)}`,
+    `Arbeitsspeicher: ${navigator.deviceMemory ? navigator.deviceMemory + ' GB' : 'unbekannt'} · WebGPU: ${g ? (g.ok ? 'ja' + (g.f16 ? ' (f16)' : '') : 'nein') : 'nicht geprüft'}`,
+    `KI: ${S.set.ai ? 'an' : 'aus'} · Modell ${S.set.model} · Spracherkennung ${S.set.stt}`,
+    `Status: Spracherkennung ${a.stt}${a.stt === 'loading' ? ' ' + Math.round(a.sttP * 100) + '%' : ''} · Sprachmodell ${a.llm}${a.llm === 'loading' ? ' ' + Math.round(a.llmP * 100) + '%' : ''}`,
+    `Einträge ${S.entries.length} · Aufgaben ${S.todos.length}`,
+    'Letzte Fehler:', ...(diag.length ? diag.slice(-8) : ['keine'])].join('\n');
+}
 function aiStatus() {
   const a = AI.st, pct = x => Math.round((x || 0) * 100), L = { off: 'startet bei Bedarf', loading: 'lädt …', ready: 'bereit ✓', error: 'Fehler' };
   return `<p>Spracherkennung: <b>${L[a.stt]}</b></p>
@@ -1077,11 +1099,13 @@ function aiMini() {
   if (a.llm === 'error' || a.stt === 'error') return 'KI: Fehler, siehe Einstellungen';
   return '';
 }
-let lastAi = '';
+let lastAi = '', lastErr = '';
 AI.on(() => {
   if (!KEY) return;
   const st = $('#st'); if (st) st.textContent = aiMini();
   const box = $('#ai-status'); if (box) box.innerHTML = aiStatus();
+  if (AI.st.err && AI.st.err !== lastErr) { lastErr = AI.st.err; logErr('KI laden', AI.st.err); }
+  const dg = $('#diag'); if (dg) dg.textContent = diagText();
   const hb = $('#ai-home'); if (hb) hb.innerHTML = aiHome();
   const sig = AI.st.llm + AI.st.stt; if (sig !== lastAi) { lastAi = sig; if (ui.tab === 'set' && !box) renderSoft(); }
 });

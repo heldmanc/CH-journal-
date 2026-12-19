@@ -4,7 +4,7 @@ Ein Bullet Journal für dein Handy: Sprachnotizen, Daily Log, Wochen-, Monats- u
 Routinen-Tracker und Challenges. Alles bleibt verschlüsselt auf deinem Gerät.
 
 ## Was die App kann
-- **Sprachnotizen**: großer Mikrofon-Knopf, frei reinsprechen, später wieder anhören.
+- **Sprachnotizen**: großer Mikrofon-Knopf, frei reinsprechen. Beim Stopp werden daraus sofort Aufgaben (mit Datum, wenn genannt). Der erkannte Text wird nicht gespeichert, nur Aufgaben und Zusammenfassung. Die Aufnahme wird danach gelöscht (optional behalten).
 - **Lokale Spracherkennung** (Whisper) wandelt die Aufnahme in Text um – auf dem Handy.
 - **Lokale Zusammenfassung** (Qwen3) mit Themen und erkannten Vorhaben, die du per Tipp zum Wochenziel machst.
 - **Systemischer Dialog**: Auf Wunsch geht die lokale KI deinen Eintrag mit systemischen Fragen mit dir durch

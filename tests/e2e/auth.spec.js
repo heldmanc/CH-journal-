@@ -39,6 +39,7 @@ test.describe('Konto & Anmeldung', () => {
     await signUp(page);
     let navs = 0; page.on('framenavigated', f => { if (f === page.mainFrame()) navs++; });
     await gotoTab(page, 'set'); await page.click('button[data-a=lock]');
+    await page.locator('#pu').waitFor(); await page.waitForTimeout(400); // Passwort-Autofill des Browsers abwarten
     await page.fill('#un', 'jemand'); await page.fill('#pu', PW);
     await expect(page.locator('#un')).toHaveValue('jemand');
     await page.click('form[data-f=unlock] .btn');
@@ -50,6 +51,7 @@ test.describe('Konto & Anmeldung', () => {
   test('Eingaben im Anmeldefenster überstehen ein Neuzeichnen (Regression)', async ({ page }) => {
     await signUp(page);
     await gotoTab(page, 'set'); await page.click('button[data-a=lock]');
+    await page.locator('#pu').waitFor(); await page.waitForTimeout(400); // Passwort-Autofill des Browsers abwarten
     await page.fill('#un', 'jemand'); await page.fill('#pu', 'abc');
     await page.evaluate(() => window.__t.render());
     await expect(page.locator('#un')).toHaveValue('jemand');

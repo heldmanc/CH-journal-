@@ -291,3 +291,13 @@ button,a,summary,label{touch-action:manipulation;-webkit-tap-highlight-color:tra
 /* Platz für die untere Navigation (muss nach main{} stehen) */
 @media(max-width:759px){main{padding-bottom:calc(110px + env(safe-area-inset-bottom))}}
 @media(max-width:759px){main.wrap{padding-bottom:calc(110px + env(safe-area-inset-bottom))}}
+.pipe{list-style:none;padding:0;margin:4px 0 8px;font-size:14px;color:var(--mute)}
+.pipe li{padding:1px 0}
+.pipe li b{display:inline-block;width:1.2em;color:var(--blue)}
+.pipe li.err,.pipe li.err b{color:var(--red)}
+.pipe li.run b{animation:blink 1s infinite}
+@keyframes blink{50%{opacity:.3}}
+@media(prefers-reduced-motion:reduce){.pipe li.run b{animation:none}}
+.todo li.new .t{background:linear-gradient(transparent 60%,color-mix(in srgb,var(--hi) 55%,transparent) 60%)}
+.diag{white-space:pre-wrap;font-size:12px;background:var(--soft);padding:10px;border-radius:8px;max-height:220px;overflow:auto}
+.mini-e details>summary{font-size:14px;color:var(--mute);cursor:pointer}

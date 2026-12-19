@@ -1,5 +1,5 @@
 // Aufnahme beenden → Aufgaben stehen sofort in der Liste, mit Datum, auch ohne KI-Zusammenfassung.
-import { test, expect, signUp, record, state } from './fixtures.js';
+import { test, expect, signUp, record, state, processed, gotoTab } from './fixtures.js';
 
 const todos = page => page.locator('ul.todo').first().locator('li .t');
 
@@ -14,13 +14,14 @@ test.describe('Aufgaben direkt aus der Aufnahme', () => {
     await expect(page.locator('.todo .when').first()).toContainText('15:00 Uhr');
     await expect(page.locator('.toast')).toContainText('2 Aufgaben übernommen');
     await expect(page.locator('.ask')).toContainText('In den Kalender');
-    await expect(page.locator('.pts li')).toHaveCount(0);
+    await expect(page.locator('.mini-e .pts li')).toHaveCount(0);
+    await expect(page.locator('.pipe')).toContainText('braucht WebGPU');
   });
 
   test('mit Sprachmodell: keine doppelten Aufgaben, KI-Formulierung gewinnt', async ({ page }) => {
     await signUp(page);
     await record(page);
-    await expect(page.locator('.pts li').first()).toBeVisible();
+    await processed(page);
     await expect(todos(page)).toHaveCount(2);
     const S = await state(page);
     expect(S.todos.map(t => t.origin)).toEqual(['ai', 'ai']);
@@ -41,15 +42,16 @@ test.describe('Aufgaben direkt aus der Aufnahme', () => {
     await page.addInitScript(() => { localStorage.setItem('bujo.mockNoGpu', '1'); localStorage.setItem('bujo.mockText', 'Heute war ein schöner Tag am See.'); });
     await signUp(page, { waitAI: false });
     await record(page);
-    await expect(page.locator('.mini-e .txt')).toContainText('schöner Tag');
+    await expect(page.locator('.pipe')).toContainText('Keine Aufgaben erkannt');
     await expect(todos(page)).toHaveCount(0);
     await expect(page.locator('.toast', { hasText: 'Aufgabe' })).toHaveCount(0);
   });
 
   test('erneutes Zusammenfassen holt gelöschte Aufgaben nicht zurück', async ({ page }) => {
     await signUp(page);
-    await record(page);
-    await expect(page.locator('.pts li').first()).toBeVisible();
+    await record(page, { dialog: true });
+    await processed(page);
+    await expect(page.locator('.talk')).toBeVisible();
     await page.click('[data-a=tdel] >> nth=0');
     await expect(todos(page)).toHaveCount(1);
     await page.click('.mini-e .more summary');
@@ -57,5 +59,25 @@ test.describe('Aufgaben direkt aus der Aufnahme', () => {
     await expect(page.locator('.mini-e .busy')).toHaveCount(0);
     await page.waitForTimeout(500);
     await expect(todos(page)).toHaveCount(1);
+  });
+
+  test('Spracherkennung schlägt fehl: Fehler sichtbar, Aufnahme bleibt, Diagnose protokolliert', async ({ page }) => {
+    await page.addInitScript(() => localStorage.setItem('bujo.mockSttFail', '1'));
+    await signUp(page);
+    await record(page);
+    await expect(page.locator('.mini-e .note.err')).toContainText('Text konnte nicht erkannt werden');
+    await expect(page.locator('.mini-e [data-a=stt]')).toContainText('Nochmal versuchen');
+    expect((await state(page)).entries[0].audio).toBe(true);
+    await gotoTab(page, 'set');
+    await expect(page.locator('#diag')).toContainText('Spracherkennung: Test');
+  });
+
+  test('Sprachmodell stürzt ab: Aufgaben sind trotzdem da, Fehler sichtbar', async ({ page }) => {
+    await page.addInitScript(() => localStorage.setItem('bujo.mockLlmFail', '1'));
+    await signUp(page, { waitAI: false });
+    await record(page);
+    await processed(page);
+    await expect(page.locator('.pipe')).toContainText('Zusammenfassung fehlgeschlagen');
+    await expect(todos(page)).toHaveCount(2);
   });
 });

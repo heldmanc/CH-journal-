@@ -18,9 +18,11 @@ test.describe('Rückfragen-Dialog', () => {
     await expect(page.locator('.msgs .user')).toHaveCount(1);
     await expect(page.locator('.msgs .assistant')).toHaveCount(2);
     await page.click('.talk [data-a=ins]');
-    await expect(page.locator('.mini-e')).toContainText('Erkenntnisse');
+    await expect(page.locator('.mini-e .lbl', { hasText: 'Erkenntnisse' })).toBeVisible();
     const S = await state(page);
-    expect(S.entries[0].chat).toHaveLength(3);
+    expect(S.entries[0].insight).toBeTruthy();
+    expect(S.entries[0].chat, 'Dialog wird nicht gespeichert').toBeUndefined();
+    expect(JSON.stringify(S)).not.toContain('Zeitdruck');
   });
 
   test('Dialog über „Weiter darüber sprechen“ öffnen und schließen', async ({ page }) => {

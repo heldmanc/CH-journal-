@@ -66,6 +66,7 @@ const clean = t => t.replace(/<think>[\s\S]*?(<\/think>|$)/g, '').trim();
 export async function complete(messages, { onText, max = 500, temp = 0.6 } = {}) {
   if (!engine) throw new Error('Die lokale KI ist noch nicht gestartet.');
   if (MOCK) {
+    if (localStorage.getItem('bujo.mockLlmFail')) throw new Error('Test: Sprachmodell abgestürzt');
     const last = messages[messages.length - 1].content;
     const out = /KERNPUNKTE/.test(last) ? 'KERNPUNKTE:\n- Der Tag war voll\n- Das Gespräch mit Philipp beschäftigt mich\n- Ich will mich bei Papa melden\nTHEMEN: Arbeit, Familie\nVORHABEN:\n- Samstag um 15 Uhr Papa anrufen\n- Mit Philipp das QA2-Thema klären\nNÄCHSTE SCHRITTE:\n- Schreib dir zwei Punkte für das Gespräch auf\n- Plane heute Abend eine Pause ein'
       : /Stichpunkten zusammen/.test(last) ? '- Muster: Ich gehe Konflikten aus dem Weg\n- Nächster Schritt: Philipp direkt ansprechen'
@@ -112,7 +113,7 @@ export function loadSTT(key) {
 }
 export async function transcribe(pcm) {
   if (!sttReady) throw new Error('Spracherkennung ist nicht gestartet.');
-  if (MOCK) { await sttReady; await wait(300); return localStorage.getItem('bujo.mockText') ?? 'Heute war viel los. Samstag um 15 Uhr will ich Papa anrufen und mit Philipp das QA2-Thema klären.'; }
+  if (MOCK) { await sttReady; await wait(300); if (localStorage.getItem('bujo.mockSttFail')) throw new Error('Test: Spracherkennung fehlgeschlagen'); return localStorage.getItem('bujo.mockText') ?? 'Heute war viel los. Samstag um 15 Uhr will ich Papa anrufen und mit Philipp das QA2-Thema klären.'; }
   await sttReady;
   const id = ++seq;
   return new Promise((res, rej) => { pending.set(id, { res, rej }); sttW.postMessage({ type: 'run', id, audio: pcm }, [pcm.buffer]); });

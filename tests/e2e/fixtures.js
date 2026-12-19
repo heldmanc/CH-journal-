@@ -38,6 +38,11 @@ export async function record(page, { ms = 2200, dialog = false } = {}) {
   if (dialog) await page.dblclick('.mic'); else await page.click('.mic');
 }
 
+/** Warten, bis die Auswertung der letzten Aufnahme fertig ist (Zusammenfassung oder kein Sprachmodell). */
+export async function processed(page) {
+  await expect(page.locator('.pipe li', { hasText: /Zusammengefasst|braucht WebGPU|fehlgeschlagen/ }).first()).toBeVisible({ timeout: 15000 });
+}
+
 /** Aktuellen (entschlüsselten) App-Zustand lesen — nur auf localhost verfügbar. */
 export const state = page => page.evaluate(() => JSON.parse(JSON.stringify(window.__t.S)));
 

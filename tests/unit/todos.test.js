@@ -38,3 +38,24 @@ describe('sameTodo', () => {
   test('verschiedene Aufgaben', () => assert.ok(!sameTodo('Papa anrufen', 'Milch kaufen')));
   test('ähnliches Verb, anderes Objekt', () => assert.ok(!sameTodo('Papa anrufen', 'Zahnarzt anrufen')));
 });
+
+describe('extractTodos: Aufgaben ohne „ich muss“ (Stichpunkt-Stil)', () => {
+  const cases = [
+    ['Morgen Zahnarzt anrufen.', ['Morgen Zahnarzt anrufen']],
+    ['Einkaufen, Papa anrufen und die Steuer machen.', ['Einkaufen', 'Papa anrufen', 'Die Steuer machen']],
+    ['Wir wollen am Sonntag grillen und Holz kaufen.', ['Am Sonntag grillen', 'Holz kaufen']],
+    ['Ich gehe morgen einkaufen.', ['Morgen einkaufen']],
+    ['Erstens Rechnung bezahlen, zweitens Wohnung putzen.', ['Rechnung bezahlen', 'Wohnung putzen']],
+    ['Dann noch die Präsentation für Montag vorbereiten.', ['Die Präsentation für Montag vorbereiten']]
+  ];
+  for (const [txt, want] of cases) test(txt, () => assert.deepEqual(extractTodos(txt), want));
+
+  const none = [
+    'Heute habe ich Papa angerufen.',
+    'Ich war mit Anna essen.',
+    'Wir sind lange spazieren gegangen.',
+    'Ich konnte nicht schlafen.',
+    'Gestern hatte ich keine Lust zu lesen.'
+  ];
+  for (const txt of none) test(`keine Aufgabe: ${txt}`, () => assert.deepEqual(extractTodos(txt), []));
+});
