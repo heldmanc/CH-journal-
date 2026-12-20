@@ -15,6 +15,11 @@ export const STT = {
 // Nur für automatische Tests auf dem eigenen Rechner (localhost): simulierte KI
 const MOCK = (() => { try { return location.hostname === 'localhost' && localStorage.getItem('bujo.mockAI') === '1'; } catch { return false; } })();
 const wait = ms => new Promise(r => setTimeout(r, ms));
+// Spuren für die Fehlersuche: die App speichert sie absturzsicher (siehe app.js trail)
+let onTrail = () => {};
+export const setTrail = f => { onTrail = f; };
+const lastPct = {};
+const trailPct = (k, label, p) => { const step = Math.floor((p || 0) * 4); if (lastPct[k] !== step) { lastPct[k] = step; onTrail(`${label}: lädt ${step * 25} %`); } };
 export const st = { gpu: null, llm: 'off', llmKey: null, llmP: 0, llmText: '', stt: 'off', sttKey: null, sttP: 0, err: '' };
 const subs = new Set();
 export const on = f => (subs.add(f), () => subs.delete(f));
@@ -47,18 +52,19 @@ export function loadLLM(key) {
   if (llmLoading && st.llmKey === key) return llmLoading;
   st.llmKey = key; st.llm = 'loading'; st.llmP = 0; st.llmText = 'Startet …'; st.err = ''; emit();
   llmLoading = (async () => {
-    if (MOCK) { for (let i = 1; i <= 5; i++) { await wait(150); st.llmP = i / 5; st.llmText = 'Lade Modell'; emit(); } engine = { mock: true }; st.llm = 'ready'; emit(); return engine; }
+    onTrail(`Sprachmodell: lädt ${key}`);
+    if (MOCK) { for (let i = 1; i <= 5; i++) { await wait(150); st.llmP = i / 5; st.llmText = 'Lade Modell'; emit(); } engine = { mock: true }; st.llm = 'ready'; emit(); onTrail('Sprachmodell: bereit'); return engine; }
     const g = await gpuInfo();
     if (!g.ok) throw new Error('Dieser Browser bietet kein WebGPU. Zusammenfassen und Dialog brauchen WebGPU (aktuelles Chrome auf Android oder Safari ab iOS 26).');
     const w = await lib();
     if (engine) { try { await engine.unload(); } catch {} engine = null; }
     const worker = new Worker(new URL('./llm-worker.js', import.meta.url), { type: 'module' });
     engine = await w.CreateWebWorkerMLCEngine(worker, await modelId(key), {
-      initProgressCallback: r => { st.llmP = r.progress || 0; st.llmText = r.text || ''; emit(); }
+      initProgressCallback: r => { st.llmP = r.progress || 0; st.llmText = r.text || ''; trailPct('llm', 'Sprachmodell', st.llmP); emit(); }
     });
-    st.llm = 'ready'; st.llmP = 1; emit();
+    st.llm = 'ready'; st.llmP = 1; emit(); onTrail('Sprachmodell: bereit');
     return engine;
-  })().catch(e => { st.llm = 'error'; st.err = String(e?.message || e); llmLoading = null; engine = null; emit(); throw e; });
+  })().catch(e => { st.llm = 'error'; st.err = e?.message || (e && typeof e === 'object' ? JSON.stringify(e) : String(e)); onTrail('Sprachmodell: Fehler beim Laden'); llmLoading = null; engine = null; emit(); throw e; });
   return llmLoading;
 }
 
@@ -66,8 +72,10 @@ const clean = t => t.replace(/<think>[\s\S]*?(<\/think>|$)/g, '').trim();
 
 export async function complete(messages, { onText, max = 500, temp = 0.6 } = {}) {
   if (!engine) throw new Error('Die lokale KI ist noch nicht gestartet.');
+  onTrail('Sprachmodell: Anfrage gestartet');
   if (MOCK) {
     if (localStorage.getItem('bujo.mockLlmFail')) throw new Error('Test: Sprachmodell abgestürzt');
+    if (localStorage.getItem('bujo.mockLlmFailObj')) throw { reason: 'GPU-Gerät verloren', code: 3 };
     const delay = +(localStorage.getItem('bujo.mockLlmDelay') || 0); if (delay) await wait(delay);
     const last = messages[messages.length - 1].content;
     const out = /KERNPUNKTE/.test(last) ? 'KERNPUNKTE:\n- Der Tag war voll\n- Das Gespräch mit Philipp beschäftigt mich\n- Ich will mich bei Papa melden\nTHEMEN: Arbeit, Familie\nVORHABEN:\n- Samstag um 15 Uhr Papa anrufen\n- Mit Philipp das QA2-Thema klären\nNÄCHSTE SCHRITTE:\n- Schreib dir zwei Punkte für das Gespräch auf\n- Plane heute Abend eine Pause ein'
@@ -91,6 +99,7 @@ const pending = new Map();
 const files = {};
 export function loadSTT(key) {
   if (sttReady && st.sttKey === key) return sttReady;
+  onTrail(`Spracherkennung: lädt ${key}`);
   if (MOCK) { st.sttKey = key; st.stt = 'loading'; emit(); return (sttReady = (async () => { for (let i = 1; i <= 4; i++) { await wait(120); st.sttP = i / 4; emit(); } st.stt = 'ready'; emit(); })()); }
   st.sttKey = key; st.stt = 'loading'; st.sttP = 0; emit();
   if (!sttW) {
@@ -99,8 +108,8 @@ export function loadSTT(key) {
       if (d.type === 'progress') {
         files[d.file] = [d.loaded || 0, d.total || 0];
         const v = Object.values(files), tot = v.reduce((a, x) => a + x[1], 0);
-        st.sttP = tot ? v.reduce((a, x) => a + x[0], 0) / tot : 0; emit();
-      } else if (d.type === 'ready') { st.stt = 'ready'; st.sttP = 1; emit(); pending.get('load')?.res(); pending.delete('load'); }
+        st.sttP = tot ? v.reduce((a, x) => a + x[0], 0) / tot : 0; trailPct('stt', 'Spracherkennung', st.sttP); emit();
+      } else if (d.type === 'ready') { st.stt = 'ready'; st.sttP = 1; emit(); onTrail('Spracherkennung: Modell bereit'); pending.get('load')?.res(); pending.delete('load'); }
       else if (d.type === 'result') { pending.get(d.id)?.res(d.text); pending.delete(d.id); }
       else if (d.type === 'error') {
         const p = pending.get(d.id ?? 'load'); pending.delete(d.id ?? 'load');
@@ -120,7 +129,8 @@ export function unloadSTT() {
 }
 export async function transcribe(pcm) {
   if (!sttReady) throw new Error('Spracherkennung ist nicht gestartet.');
-  if (MOCK) { await sttReady; await wait(300); if (localStorage.getItem('bujo.mockSttFail')) throw new Error('Test: Spracherkennung fehlgeschlagen'); return localStorage.getItem('bujo.mockText') ?? 'Heute war viel los. Samstag um 15 Uhr will ich Papa anrufen und mit Philipp das QA2-Thema klären.'; }
+  onTrail(`Spracherkennung: Erkennung gestartet (${Math.round(pcm.length / 16000)} s Audio)`);
+  if (MOCK) { await sttReady; await wait(300 + +(localStorage.getItem('bujo.mockSttDelay') || 0)); if (localStorage.getItem('bujo.mockSttFail')) throw new Error('Test: Spracherkennung fehlgeschlagen'); return localStorage.getItem('bujo.mockText') ?? 'Heute war viel los. Samstag um 15 Uhr will ich Papa anrufen und mit Philipp das QA2-Thema klären.'; }
   await sttReady;
   const id = ++seq;
   return new Promise((res, rej) => { pending.set(id, { res, rej }); sttW.postMessage({ type: 'run', id, audio: pcm }, [pcm.buffer]); });

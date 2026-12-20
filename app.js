@@ -2,7 +2,7 @@
 // Alle Einträge liegen AES-256-verschlüsselt in IndexedDB auf diesem Gerät.
 // Der Schlüssel entsteht aus deinem Passwort und existiert nur im Arbeitsspeicher, solange die App entsperrt ist.
 import * as AI from './ai.js';
-import { VERSION, issueUrl, extractTodos, sameTodo, isHallucination, isSilent, esc, pad, ymd, pd, addD, today, monday, isoW, mKey, dim, uid, MON, DOW, fD, hm, mmss, curPeriod, shiftP, pLabel, pShort, pEnd, SNAME, SNEXT, icsEsc, ics, fileSafe, WD, MN, NUMW, parseWhen, whenLabel, BYDAY } from './lib.js';
+import { errText, VERSION, issueUrl, extractTodos, sameTodo, isHallucination, isSilent, esc, pad, ymd, pd, addD, today, monday, isoW, mKey, dim, uid, MON, DOW, fD, hm, mmss, curPeriod, shiftP, pLabel, pShort, pEnd, SNAME, SNEXT, icsEsc, ics, fileSafe, WD, MN, NUMW, parseWhen, whenLabel, BYDAY } from './lib.js';
 
 const $ = (s, r = document) => r.querySelector(s);
 const enc = new TextEncoder(), dec = new TextDecoder();
@@ -139,7 +139,7 @@ function save() {
   saving = saveRun;
 }
 function flushSave() { if (savePending || saveRun) { save(); return saveRun || Promise.resolve(); } return Promise.resolve(); }
-addEventListener('pagehide', () => flushSave());
+addEventListener('pagehide', () => { noteLeave(); flushSave(); });
 const undo = [];
 // Technische Zustandsänderung ohne Rückgängig-Eintrag (z. B. Zwischenspeicher)
 function quiet(fn) { fn(); save(); }
@@ -185,12 +185,24 @@ const REPO = 'heldmanc/CH-journal-';
 const reportUrl = () => issueUrl(REPO, `Diagnose ${VERSION}: ${diag.length ? diag[diag.length - 1].slice(20, 90) : 'Bericht'}`, '<!-- Automatischer Bericht aus der App. Enthält keine Einträge. Optional unten beschreiben, was passiert ist. -->\n\n```\n' + diagText() + '\n```\n\nWas ist passiert?\n');
 // Fehlerprotokoll für die Diagnose (nur Fehlermeldungen, nie Inhalte)
 const diag = (() => { try { return JSON.parse(localStorage.getItem('bujo.diag') || '[]'); } catch { return []; } })();
+// Spuren: jeder Verarbeitungsschritt wird sofort (synchron, absturzsicher) notiert — nur Technik, nie Inhalte
+const trailLog = (() => { try { return JSON.parse(localStorage.getItem('bujo.trail') || '[]'); } catch { return []; } })();
+function trail(m) {
+  trailLog.push(`${new Date().toTimeString().slice(0, 8)} ${m}`);
+  while (trailLog.length > 30) trailLog.shift();
+  try { localStorage.setItem('bujo.trail', JSON.stringify(trailLog)); } catch {}
+}
+AI.setTrail(trail);
+// App verlassen, während etwas läuft? Dann ist ein abgebrochener Schritt kein Absturz.
+const working = () => Object.keys(ui.busy).length > 0 || AI.st.stt === 'loading' || AI.st.llm === 'loading';
+function noteLeave() { if (working()) { mark('bujo.left', Date.now()); trail('App verlassen während der Verarbeitung'); } }
 // Nach neuen Fehlern einmal nachfragen (gemerkt wird nur die Anzahl schon gemeldeter Fehler)
 const reported = () => +(localStorage.getItem('bujo.reported') || 0);
 const reportPending = () => diag.length > reported() && !ui.reportShownNow;
 function reportDone() { try { localStorage.setItem('bujo.reported', String(diag.length)); } catch {} }
 function logErr(step, err) {
-  diag.push(`${new Date().toISOString().slice(0, 19)} ${step}: ${String(err?.message || err).slice(0, 200)}`);
+  diag.push(`${new Date().toISOString().slice(0, 19)} ${step}: ${errText(err).slice(0, 200)}`);
+  trail(`FEHLER ${step}`);
   while (diag.length > 15) { diag.shift(); try { localStorage.setItem('bujo.reported', String(Math.max(0, reported() - 1))); } catch {} }
   try { localStorage.setItem('bujo.diag', JSON.stringify(diag)); } catch {}
 }
@@ -326,6 +338,8 @@ async function prepareAI() {
 }
 let crashed = null, safeMode = false, sttCrashed = null, procCrashed = null;
 try { crashed = localStorage.getItem(TRY); localStorage.removeItem(TRY); } catch {}
+let leftApp = null;
+try { leftApp = localStorage.getItem('bujo.left'); localStorage.removeItem('bujo.left'); } catch {}
 try { sttCrashed = localStorage.getItem('bujo.sttTry'); procCrashed = localStorage.getItem('bujo.procTry'); localStorage.removeItem('bujo.sttTry'); localStorage.removeItem('bujo.procTry'); } catch {}
 // Absturz-Schleife erkennen: mehr als 3 Starts in 2 Minuten
 try {
@@ -355,10 +369,10 @@ async function runSTT(id, blob, opts = {}) {
     mark('bujo.sttTry', null); mark('bujo.procTry', null);
     delete ui.busy[id]; logErr('Spracherkennung', err);
     pipe(id, { stt: 'err' });
-    mut(() => { const c = entryById(id); if (c) c.err = 'Text konnte nicht erkannt werden: ' + (err.message || err); });
+    mut(() => { const c = entryById(id); if (c) c.err = 'Text konnte nicht erkannt werden: ' + errText(err); });
     return;
   }
-  delete ui.busy[id];
+  delete ui.busy[id]; trail('Spracherkennung: fertig');
   quiet(() => { const c = entryById(id); if (c) c.tmp = t; }); pipe(id, { stt: 'ok' });
   await processText(id, opts);
 }
@@ -377,7 +391,7 @@ async function finishEntry(id) {
   mark('bujo.procTry', null);
   const c = entryById(id);
   if (c?.audio && !S.set.keepAudio) { await idb.del('audio', id).catch(() => {}); mut(() => { const x = entryById(id); if (x) x.audio = false; }); }
-  if (ui.talk !== id) { clearTmp(id); pipe(id, { done: true }); } // alles fertig: Zwischenspeicher löschen
+  if (ui.talk !== id) { clearTmp(id); pipe(id, { done: true }); trail('Auswertung fertig, Zwischenspeicher gelöscht'); } // alles fertig
 }
 // Beim Start: Einträge mit Zwischenspeicher wurden nicht fertig (Absturz) → nacheinander fortsetzen
 async function resumePending() {
@@ -428,7 +442,7 @@ NÄCHSTE SCHRITTE:
       added = mergeAiTodos(e, e.tasks);
     });
     todoToast(added); pipe(id, { ai: 'ok' });
-  } catch (err) { delete ui.busy[id]; logErr('Zusammenfassung', err); pipe(id, { ai: 'err', aiMsg: err.message }); }
+  } catch (err) { delete ui.busy[id]; logErr('Zusammenfassung', err); pipe(id, { ai: 'err', aiMsg: errText(err) }); }
 }
 function talkMsgs(e) {
   const intro = `Mein Tagebucheintrag vom ${fD(pd(e.date), { day: 'numeric', month: 'long', year: 'numeric' })}:
@@ -578,7 +592,8 @@ function entryMini(e) {
     ${e.audio ? `<button class="ghost" data-a="play" data-id="${e.id}">${ui.play === e.id ? '■ Stopp' : '▶ anhören'}</button>` : ''}
     ${busy ? `<span class="busy">${esc(busy)}</span>` : ''}</header>
     ${pipeLine(e)}
-    ${e.err ? `<p class="note ${/noch nicht ausgewertet/.test(e.err) ? '' : 'err'}">${esc(e.err)} ${e.audio ? `<button class="ghost" data-a="stt" data-id="${e.id}" ${busy ? 'disabled' : ''}>${/noch nicht ausgewertet/.test(e.err) ? 'Jetzt auswerten' : 'Nochmal versuchen'}</button>` : ''}</p>` : ''}
+    ${e.err ? `<p class="note ${/noch nicht ausgewertet|App geschlossen wurde/.test(e.err) ? '' : 'err'}">${esc(e.err)} ${e.audio ? `<button class="ghost" data-a="stt" data-id="${e.id}" ${busy ? 'disabled' : ''}>${/noch nicht ausgewertet/.test(e.err) ? 'Jetzt auswerten' : 'Nochmal versuchen'}</button>` : ''}<button class="ghost" data-a="dict" data-id="${e.id}">Per Tastatur diktieren</button></p>` : ''}
+    ${ui.dict === e.id ? `<form data-f="dict" data-id="${e.id}" class="write"><label for="dict-txt">Tippe auf das Mikrofon deiner Tastatur und sprich. Daraus entstehen die Aufgaben, der Text wird danach gelöscht.</label><textarea id="dict-txt" rows="4"></textarea><div class="row"><button class="btn">Auswerten</button><button type="button" class="ghost" data-a="dictx">Abbrechen</button></div></form>` : ''}
     ${busy === 'Fasse zusammen …' ? `<p class="txt muted" id="live-${e.id}">${esc(ui.live[e.id] || '')}</p>` : ''}
     ${full && mine.length ? `<p class="lbl">Aufgaben</p><ul class="pts">${mine.map(t => `<li>${t.done ? '<s>' + esc(t.text) + '</s>' : esc(t.text)}</li>`).join('')}</ul>` : ''}
     ${e.points?.length ? `<details id="pt-${e.id}" ${full ? 'open' : ''}><summary>Zusammenfassung</summary><ul class="pts">${e.points.map(x => `<li>${esc(x)}</li>`).join('')}</ul></details>` : ''}
@@ -852,21 +867,22 @@ async function enter() {
   idb.get('kv', 'bio').then(b => { ui.bio = !!b; return bioAvailable(); }).then(v => { ui.bioAv = v; if (ui.tab === 'set') renderSoft(); }).catch(() => {});
   AI.gpuInfo().then(() => ui.tab === 'set' && renderSoft());
   render();
-  if (sttCrashed && S.set.stt === sttCrashed) {
+  if (leftApp && (sttCrashed || procCrashed || crashed)) { trail('Start nach Schließen während der Verarbeitung'); logErr('Unterbrochen', 'App wurde während der Verarbeitung geschlossen'); }
+  if (sttCrashed && S.set.stt === sttCrashed && !leftApp) {
     const down = { small: 'base', base: 'tiny' }[sttCrashed];
     if (down) { S.set.stt = down; save(); toast('Die App ist beim Erkennen abgestürzt. Ich nehme jetzt die kleinere Spracherkennung.'); }
     logErr('Absturz', 'beim Laden der Spracherkennung ' + sttCrashed);
   }
   if (procCrashed) {
     const e = entryById(procCrashed);
-    if (e && !e.ruled && !e.tmp) { mut(() => { const c = entryById(procCrashed); if (c) c.err = 'Die Auswertung wurde unterbrochen (vermutlich zu wenig Arbeitsspeicher).'; }); }
-    logErr('Absturz', 'während der Auswertung einer Aufnahme');
+    if (e && !e.ruled && !e.tmp) { mut(() => { const c = entryById(procCrashed); if (c) c.err = leftApp ? 'Die Auswertung wurde unterbrochen, weil die App geschlossen wurde. Lass die App beim Auswerten offen.' : 'Die Auswertung wurde unterbrochen (vermutlich zu wenig Arbeitsspeicher).'; }); }
+    if (!leftApp) logErr('Absturz', 'während der Auswertung einer Aufnahme');
   }
   // Aufnahmen, die nie ausgewertet wurden (z. B. nach Absturz in einer älteren Version), wieder anbieten
   const open = S.entries.filter(e => e.audio && !e.ruled && !e.err && !e.tmp && !e.points?.length);
   if (open.length) mut(() => { for (const x of open) { const c = entryById(x.id); if (c) c.err = 'Diese Aufnahme wurde noch nicht ausgewertet.'; } });
   if (S.entries.some(e => e.tmp)) setTimeout(() => resumePending().catch(err => logErr('Fortsetzen', err)), 600);
-  if (crashed && S.set.model === crashed) {
+  if (crashed && S.set.model === crashed && !leftApp) {
     const down = { big: 'std', std: 'light' }[crashed];
     if (down) { S.set.model = down; save(); toast(`Das KI-Modell war zu groß für dein Handy. Ich nehme jetzt „${AI.MODELS[down].label}“.`); }
     else { S.set.autoSum = false; save(); toast('Dein Handy schafft das Sprachmodell nicht. Die Spracherkennung läuft weiter.'); }
@@ -950,6 +966,8 @@ document.addEventListener('click', async ev => {
     case 'tcalx': ui.tcal = null; render(); break;
     case 'ps': ui.ps = D.v; render(); break;
     case 'reload': location.reload(); break;
+    case 'dict': ui.dict = D.id; render(); $('#dict-txt')?.focus(); break;
+    case 'dictx': ui.dict = null; render(); break;
     case 'reportno': reportDone(); render(); break;
     case 'reportyes': reportDone(); setTimeout(render, 300); break;
     case 'tdone': mut(() => { const t = S.todos.find(x => x.id === D.id); if (t) { t.done = !t.done; if (t.done) { S.todos = S.todos.filter(x => x !== t); S.todos.push(t); } } }); break;
@@ -1098,6 +1116,12 @@ document.addEventListener('submit', async ev => {
     const st = pd(d); const [h, mi] = tm.split(':').map(Number); st.setHours(h, mi);
     download(`${fileSafe(title)}.ics`, ics({ title, desc: 'Aus deinem Bullet Journal', start: st, mins: 30, alarm: +val('tc-a') }), 'text/calendar');
     ui.tcal = null; render(); toast('Öffne die Termin-Datei, dann übernimmt dein Kalender den Termin.');
+  } else if (k === 'dict') {
+    const id = f.dataset.id, t = v('dict-txt'); if (!t || !entryById(id)) return;
+    ui.dict = null; trail('Diktat über Tastatur übernommen');
+    quiet(() => { const c = entryById(id); if (c) { c.tmp = t; delete c.err; delete c.ruled; } });
+    pipe(id, { stt: 'ok', todo: '', ai: '' });
+    processText(id);
   } else if (k === 'todo') {
     const t = v('todo-n'); if (!t) return;
     mut(() => S.todos.push(mkTodo(t)));
@@ -1138,7 +1162,8 @@ function diagText() {
     `KI: ${S.set.ai ? 'an' : 'aus'} · Modell ${S.set.model} · Spracherkennung ${S.set.stt}`,
     `Status: Spracherkennung ${a.stt}${a.stt === 'loading' ? ' ' + Math.round(a.sttP * 100) + '%' : ''} · Sprachmodell ${a.llm}${a.llm === 'loading' ? ' ' + Math.round(a.llmP * 100) + '%' : ''}`,
     `Einträge ${S.entries.length} · Aufgaben ${S.todos.length}`,
-    'Letzte Fehler:', ...(diag.length ? diag.slice(-8) : ['keine'])].join('\n');
+    'Letzte Fehler:', ...(diag.length ? diag.slice(-8) : ['keine']),
+    'Letzte Schritte:', ...(trailLog.length ? trailLog.slice(-12) : ['keine'])].join('\n');
 }
 function aiStatus() {
   const a = AI.st, pct = x => Math.round((x || 0) * 100), L = { off: 'startet bei Bedarf', loading: 'lädt …', ready: 'bereit ✓', error: 'Fehler' };
@@ -1176,8 +1201,11 @@ AI.on(() => {
 // Automatisch sperren, wenn die App länger im Hintergrund war
 let hiddenAt = 0;
 document.addEventListener('visibilitychange', () => {
-  if (document.hidden) { hiddenAt = Date.now(); flushSave(); if (rec) stopRec(); }
-  else if (KEY && hiddenAt && Date.now() - hiddenAt > 5 * 60e3) idb.get('kv', 'bio').then(b => { if (b || !remember) lock(); }).catch(() => {});
+  if (document.hidden) { hiddenAt = Date.now(); noteLeave(); flushSave(); if (rec) stopRec(); }
+  else {
+    mark('bujo.left', null); // zurück in der App: ein späterer Abbruch wäre wieder ein Absturz
+    if (KEY && hiddenAt && Date.now() - hiddenAt > 5 * 60e3) idb.get('kv', 'bio').then(b => { if (b || !remember) lock(); }).catch(() => {});
+  }
 });
 
 // ---------------- Start ----------------

@@ -164,11 +164,22 @@ function isSilent(pcm) {
 
 // ---- Version & Fehlerbericht ----
 // Muss zum Cache-Namen in sw.js passen (Unit-Test prüft das)
-const VERSION = 'v12';
+const VERSION = 'v13';
 /** Link zu einem vorausgefüllten GitHub-Issue. Es wird erst gesendet, wenn man auf GitHub selbst auf „Submit“ tippt. */
 function issueUrl(repo, title, body) {
   const b = String(body).length > 6000 ? String(body).slice(0, 6000) + '\n…(gekürzt)' : String(body);
   return `https://github.com/${repo}/issues/new?` + new URLSearchParams({ labels: 'diagnose', title, body: b });
 }
 
-export { VERSION, issueUrl, isHallucination, isSilent, extractTodos, sameTodo, esc, pad, ymd, pd, addD, today, monday, isoW, mKey, dim, uid, MON, DOW, fD, hm, mmss, curPeriod, shiftP, pLabel, pShort, pEnd, SNAME, SNEXT, icsEsc, ics, fileSafe, WD, MN, NUMW, parseWhen, whenLabel, BYDAY };
+// ---- Fehler lesbar machen (Issue #1: „[object Object]“) ----
+function errText(err) {
+  if (err == null) return 'unbekannter Fehler';
+  if (typeof err === 'string') return err;
+  const msg = typeof err.message === 'string' && err.message ? err.message : '';
+  if (msg) return err.name && err.name !== 'Error' && !msg.startsWith(err.name) ? `${err.name}: ${msg}` : msg;
+  try { const j = JSON.stringify(err); if (j && j !== '{}') return j; } catch {}
+  try { const keys = Object.keys(err); if (keys.length) return keys.map(k => `${k}=${String(err[k]).slice(0, 60)}`).join(', '); } catch {}
+  return Object.prototype.toString.call(err) === '[object Object]' ? 'Fehler ohne Beschreibung' : String(err);
+}
+
+export { errText, VERSION, issueUrl, isHallucination, isSilent, extractTodos, sameTodo, esc, pad, ymd, pd, addD, today, monday, isoW, mKey, dim, uid, MON, DOW, fD, hm, mmss, curPeriod, shiftP, pLabel, pShort, pEnd, SNAME, SNEXT, icsEsc, ics, fileSafe, WD, MN, NUMW, parseWhen, whenLabel, BYDAY };
