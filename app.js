@@ -141,6 +141,8 @@ function save() {
 function flushSave() { if (savePending || saveRun) { save(); return saveRun || Promise.resolve(); } return Promise.resolve(); }
 addEventListener('pagehide', () => flushSave());
 const undo = [];
+// Technische Zustandsänderung ohne Rückgängig-Eintrag (z. B. Zwischenspeicher)
+function quiet(fn) { fn(); save(); }
 function mut(fn, noRender) { undo.push(JSON.stringify(S)); if (undo.length > 30) undo.shift(); fn(); save(); if (!noRender) render(); }
 function setStatus(t) { const e = $('#st'); if (e) e.textContent = t; }
 let toastT = 0;
@@ -167,10 +169,12 @@ function mkTodo(text, ts, src, origin = 'user') {
   const w = parseWhen(text, new Date(ts || Date.now()));
   return { id: uid(), text, done: false, at: w ? w.d.getTime() : null, hasTime: !!w?.hasTime, cal: null, src: src || null, origin, ts: Date.now() };
 }
-// Transkript und Dialog liegen NUR im Arbeitsspeicher und werden nie gespeichert.
-// Gespeichert wird nur, was daraus abgeleitet wird: Aufgaben, Stichpunkte, Erkenntnisse.
-const memText = {}, memChat = {};
-const textOf = e => memText[e.id] || e.text || ''; // e.text nur noch bei alten Einträgen
+// Der erkannte Text liegt nur als verschlüsselter Zwischenspeicher (e.tmp) im Eintrag,
+// bis Aufgaben und Zusammenfassung fertig sind; dann wird er gelöscht. Stürzt die App vorher ab,
+// macht sie beim nächsten Start damit weiter. Der Dialog bleibt nur im Arbeitsspeicher.
+const memChat = {};
+const textOf = e => e.tmp || e.text || ''; // e.text nur noch bei alten Einträgen
+const clearTmp = id => quiet(() => { const c = entryById(id); if (c) { delete c.tmp; delete c.resumeTries; } });
 const chatOf = e => memChat[e.id] || (memChat[e.id] = []);
 // Merker für Absturzerkennung: steht er beim nächsten Start noch da, ist die App mittendrin abgestürzt
 const mark = (k, v) => { try { v == null ? localStorage.removeItem(k) : localStorage.setItem(k, v); } catch {} };
@@ -355,13 +359,13 @@ async function runSTT(id, blob, opts = {}) {
     return;
   }
   delete ui.busy[id];
-  memText[id] = t; pipe(id, { stt: 'ok' });
+  quiet(() => { const c = entryById(id); if (c) c.tmp = t; }); pipe(id, { stt: 'ok' });
   await processText(id, opts);
 }
 // Aus dem Text (nur im Speicher) Aufgaben und Zusammenfassung ableiten, danach den Text verwerfen.
 async function processText(id, opts = {}) {
   let added = 0;
-  mut(() => { const c = entryById(id); if (c) { delete c.err; added = addAutoTodos(c, memText[id]); c.nAuto = added; } });
+  mut(() => { const c = entryById(id); if (c) { delete c.err; if (!c.ruled) { added = addAutoTodos(c, textOf(c)); c.nAuto = added; } } });
   pipe(id, { todo: 'ok' }); todoToast(added);
   const gpuOk = (await AI.gpuInfo()).ok;
   if (S.set.ai && S.set.autoSum && gpuOk) await runSum(id); else pipe(id, { ai: gpuOk ? 'skip' : 'nogpu' });
@@ -373,7 +377,22 @@ async function finishEntry(id) {
   mark('bujo.procTry', null);
   const c = entryById(id);
   if (c?.audio && !S.set.keepAudio) { await idb.del('audio', id).catch(() => {}); mut(() => { const x = entryById(id); if (x) x.audio = false; }); }
-  if (ui.talk !== id) delete memText[id];
+  if (ui.talk !== id) { clearTmp(id); pipe(id, { done: true }); } // alles fertig: Zwischenspeicher löschen
+}
+// Beim Start: Einträge mit Zwischenspeicher wurden nicht fertig (Absturz) → nacheinander fortsetzen
+async function resumePending() {
+  for (const e of S.entries.filter(x => x.tmp)) {
+    if (!KEY) return;
+    const id = e.id;
+    if ((e.resumeTries || 0) >= 2) {
+      mut(() => { const c = entryById(id); if (c) { delete c.tmp; delete c.resumeTries; c.err = 'Nach mehreren Abstürzen ohne Zusammenfassung abgeschlossen. Die Aufgaben sind gespeichert.'; } });
+      logErr('Absturz', 'Auswertung mehrfach abgebrochen, ohne Zusammenfassung abgeschlossen');
+      continue;
+    }
+    quiet(() => { const c = entryById(id); if (c) c.resumeTries = (c.resumeTries || 0) + 1; });
+    pipe(id, { resume: true });
+    await processText(id);
+  }
 }
 async function runSum(id) {
   const e = entryById(id), text = e && textOf(e);
@@ -541,16 +560,19 @@ function pipeLine(e) {
   const p = ui.pipe[e.id]; if (!p) return '';
   const icon = st => ({ run: '…', ok: '✓', err: '✗' }[st] || '');
   const steps = [];
-  if (p.stt) steps.push([p.stt, p.stt === 'ok' ? 'Text erkannt (wird nicht gespeichert)' : p.stt === 'run' ? 'Text wird erkannt' : 'Texterkennung fehlgeschlagen']);
-  if (p.todo) steps.push([p.todo, e.nAuto ? `${e.nAuto} ${e.nAuto === 1 ? 'Aufgabe' : 'Aufgaben'} erkannt` : 'Keine Aufgaben erkannt']);
-  if (p.ai === 'run') steps.push(['run', 'Zusammenfassung läuft']);
-  else if (p.ai === 'ok') steps.push(['ok', 'Zusammengefasst']);
-  else if (p.ai === 'err') steps.push(['err', 'Zusammenfassung fehlgeschlagen: ' + (p.aiMsg || '')]);
-  else if (p.ai === 'nogpu') steps.push(['', 'Zusammenfassung braucht WebGPU (fehlt hier)']);
+  if (p.resume) steps.push(['ok', 'Wird fortgesetzt (App war vorher abgebrochen)']);
+  // Ablauf: 1 Transkription → 2 Aufgaben → 3 Überarbeitung → Zwischenspeicher löschen
+  if (p.stt) steps.push([p.stt, p.stt === 'ok' ? 'Transkribiert (verschlüsselt zwischengespeichert)' : p.stt === 'run' ? 'Transkription läuft' : 'Transkription fehlgeschlagen']);
+  if (p.todo) steps.push([p.todo, e.nAuto ? `${e.nAuto} ${e.nAuto === 1 ? 'Aufgabe' : 'Aufgaben'} erstellt` : 'Keine Aufgaben erkannt']);
+  if (p.ai === 'run') steps.push(['run', 'Überarbeitung läuft (Aufgaben verfeinern, zusammenfassen)']);
+  else if (p.ai === 'ok') steps.push(['ok', 'Überarbeitet und zusammengefasst']);
+  else if (p.ai === 'err') steps.push(['err', 'Überarbeitung fehlgeschlagen: ' + (p.aiMsg || '')]);
+  else if (p.ai === 'nogpu') steps.push(['', 'Überarbeitung braucht WebGPU (fehlt hier)']);
+  if (p.done) steps.push(['ok', 'Zwischenspeicher gelöscht']);
   return `<ul class="pipe">${steps.map(([st, t]) => `<li class="${st}"><b>${icon(st)}</b> ${esc(t)}</li>`).join('')}</ul>`;
 }
 function entryMini(e) {
-  const busy = ui.busy[e.id], mine = S.todos.filter(t => t.src === e.id), canTalk = !!(memText[e.id] || e.points?.length || e.text);
+  const busy = ui.busy[e.id], mine = S.todos.filter(t => t.src === e.id), canTalk = !!(e.tmp || e.points?.length || e.text);
   const full = ui.tab === 'buch';
   return `<article class="entry mini-e" id="e-${e.id}"><header><time>${full ? fD(pd(e.date), { weekday: 'short', day: 'numeric', month: 'numeric' }) + ' · ' : ''}${hm(e.ts)}</time>
     ${e.audio ? `<button class="ghost" data-a="play" data-id="${e.id}">${ui.play === e.id ? '■ Stopp' : '▶ anhören'}</button>` : ''}
@@ -565,7 +587,7 @@ function entryMini(e) {
     ${e.next?.length ? `<p class="lbl">Vorschläge</p><ul class="next">${e.next.map((t, i) => `<li><span>→ ${esc(t)}</span><button class="ghost" data-a="n2t" data-id="${e.id}" data-i="${i}">+ Aufgabe</button></li>`).join('')}</ul>` : ''}
     <div class="acts">${canTalk ? `<button class="ghost" data-a="talk" data-id="${e.id}" ${busy ? 'disabled' : ''}>${ui.talk === e.id ? 'Dialog schließen' : 'Weiter darüber sprechen'}</button>` : ''}
     <details class="more" id="more-${e.id}"><summary aria-label="Mehr Aktionen">mehr</summary><div class="row">
-      ${memText[e.id] || e.text ? `<button class="ghost" data-a="sum" data-id="${e.id}" ${busy ? 'disabled' : ''}>${e.points?.length ? 'Neu zusammenfassen' : 'Zusammenfassen'}</button>` : ''}
+      ${e.tmp || e.text ? `<button class="ghost" data-a="sum" data-id="${e.id}" ${busy ? 'disabled' : ''}>${e.points?.length ? 'Neu zusammenfassen' : 'Zusammenfassen'}</button>` : ''}
       ${chatOf(e).length > 1 ? `<button class="ghost" data-a="ins" data-id="${e.id}" ${busy ? 'disabled' : ''}>Erkenntnisse festhalten</button>` : ''}
       <button class="ghost" data-a="edel" data-id="${e.id}">Eintrag löschen</button></div></details></div>
     ${ui.talk === e.id ? talkPanel(e) : ''}</article>`;
@@ -837,12 +859,13 @@ async function enter() {
   }
   if (procCrashed) {
     const e = entryById(procCrashed);
-    if (e && !e.ruled) { mut(() => { const c = entryById(procCrashed); if (c) c.err = 'Die Auswertung wurde unterbrochen (vermutlich zu wenig Arbeitsspeicher).'; }); }
+    if (e && !e.ruled && !e.tmp) { mut(() => { const c = entryById(procCrashed); if (c) c.err = 'Die Auswertung wurde unterbrochen (vermutlich zu wenig Arbeitsspeicher).'; }); }
     logErr('Absturz', 'während der Auswertung einer Aufnahme');
   }
   // Aufnahmen, die nie ausgewertet wurden (z. B. nach Absturz in einer älteren Version), wieder anbieten
-  const open = S.entries.filter(e => e.audio && !e.ruled && !e.err && !e.points?.length);
+  const open = S.entries.filter(e => e.audio && !e.ruled && !e.err && !e.tmp && !e.points?.length);
   if (open.length) mut(() => { for (const x of open) { const c = entryById(x.id); if (c) c.err = 'Diese Aufnahme wurde noch nicht ausgewertet.'; } });
+  if (S.entries.some(e => e.tmp)) setTimeout(() => resumePending().catch(err => logErr('Fortsetzen', err)), 600);
   if (crashed && S.set.model === crashed) {
     const down = { big: 'std', std: 'light' }[crashed];
     if (down) { S.set.model = down; save(); toast(`Das KI-Modell war zu groß für dein Handy. Ich nehme jetzt „${AI.MODELS[down].label}“.`); }
@@ -917,10 +940,10 @@ document.addEventListener('click', async ev => {
     case 'play': play(D.id); break;
     case 'stt': if (!S.set.ai) toast('Schalte die lokale KI in den Einstellungen ein.'); else runSTT(D.id, null, {}); break;
     case 'sum': runSum(D.id); break;
-    case 'talk': if (ui.talk === D.id) { ui.talk = null; delete memText[D.id]; delete memChat[D.id]; render(); } else { ui.talk = D.id; render(); const e = E(D.id); if (e && !chatOf(e).length) talkStep(D.id); } break;
+    case 'talk': if (ui.talk === D.id) { ui.talk = null; delete memChat[D.id]; if (!ui.busy[D.id]) { clearTmp(D.id); pipe(D.id, { done: true }); } render(); } else { ui.talk = D.id; render(); const e = E(D.id); if (e && !chatOf(e).length) talkStep(D.id); } break;
     case 'ins': runInsight(D.id); break;
     case 'speak': { const e = E(D.id); if (e?.sum) speak('Zusammenfassung. ' + e.sum); break; }
-    case 'edel': mut(() => { S.entries = S.entries.filter(x => x.id !== D.id); }); delete memText[D.id]; delete memChat[D.id]; idb.del('audio', D.id).catch(() => {}); toast('Eintrag gelöscht — Aufgaben bleiben'); break;
+    case 'edel': mut(() => { S.entries = S.entries.filter(x => x.id !== D.id); }); delete memChat[D.id]; idb.del('audio', D.id).catch(() => {}); toast('Eintrag gelöscht — Aufgaben bleiben'); break;
     case 't2g': { const e = E(D.id), t = e?.[D.k || 'tasks']?.[+D.i]; if (t) { mut(() => S.goals.push({ id: uid(), scope: 'w', period: curPeriod('w', 0), text: t, status: 'open' })); toast('Als Wochenziel gespeichert'); } break; }
     case 't2l': { const e = E(D.id), t = e?.[D.k || 'tasks']?.[+D.i]; if (t) { mut(() => { const k = ymd(today()); const L = S.log[k] || (S.log[k] = { items: [], mood: 0 }); L.items.push({ id: uid(), t: 'task', text: t, done: false }); }); toast('Im Daily Log von heute'); } break; }
     case 'tcal': ui.tcal = ui.tcal === D.c ? null : D.c; render(); break;
@@ -1040,7 +1063,7 @@ document.addEventListener('submit', async ev => {
   if (k === 'entry') {
     const t = v('draft'); if (!t) return;
     const e = { id: uid(), date: ymd(addD(today(), ui.d)), ts: Date.now(), audio: false };
-    memText[e.id] = t;
+    e.tmp = t;
     mut(() => { S.entries.push(e); S.draft = ''; });
     processText(e.id);
   } else if (k === 'log') {

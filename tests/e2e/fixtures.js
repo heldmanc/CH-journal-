@@ -40,7 +40,7 @@ export async function record(page, { ms = 2200, dialog = false } = {}) {
 
 /** Warten, bis die Auswertung der letzten Aufnahme fertig ist (Zusammenfassung oder kein Sprachmodell). */
 export async function processed(page) {
-  await expect(page.locator('.pipe li', { hasText: /Zusammengefasst|braucht WebGPU|fehlgeschlagen/ }).first()).toBeVisible({ timeout: 15000 });
+  await expect(page.locator('.pipe li', { hasText: /Zwischenspeicher gelöscht|Überarbeitet|fehlgeschlagen|braucht WebGPU/ }).first()).toBeVisible({ timeout: 15000 });
 }
 
 /** Aktuellen (entschlüsselten) App-Zustand lesen — nur auf localhost verfügbar. */

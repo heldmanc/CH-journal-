@@ -68,6 +68,7 @@ export async function complete(messages, { onText, max = 500, temp = 0.6 } = {})
   if (!engine) throw new Error('Die lokale KI ist noch nicht gestartet.');
   if (MOCK) {
     if (localStorage.getItem('bujo.mockLlmFail')) throw new Error('Test: Sprachmodell abgestürzt');
+    const delay = +(localStorage.getItem('bujo.mockLlmDelay') || 0); if (delay) await wait(delay);
     const last = messages[messages.length - 1].content;
     const out = /KERNPUNKTE/.test(last) ? 'KERNPUNKTE:\n- Der Tag war voll\n- Das Gespräch mit Philipp beschäftigt mich\n- Ich will mich bei Papa melden\nTHEMEN: Arbeit, Familie\nVORHABEN:\n- Samstag um 15 Uhr Papa anrufen\n- Mit Philipp das QA2-Thema klären\nNÄCHSTE SCHRITTE:\n- Schreib dir zwei Punkte für das Gespräch auf\n- Plane heute Abend eine Pause ein'
       : /Stichpunkten zusammen/.test(last) ? '- Muster: Ich gehe Konflikten aus dem Weg\n- Nächster Schritt: Philipp direkt ansprechen'

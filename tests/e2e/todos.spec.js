@@ -15,7 +15,7 @@ test.describe('Aufgaben direkt aus der Aufnahme', () => {
     await expect(page.locator('.toast')).toContainText('2 Aufgaben übernommen');
     await expect(page.locator('.ask')).toContainText('In den Kalender');
     await expect(page.locator('.mini-e .pts li')).toHaveCount(0);
-    await expect(page.locator('.pipe')).toContainText('braucht WebGPU');
+    await expect(page.locator('.pipe')).toContainText('Überarbeitung braucht WebGPU');
   });
 
   test('mit Sprachmodell: keine doppelten Aufgaben, KI-Formulierung gewinnt', async ({ page }) => {
@@ -77,7 +77,7 @@ test.describe('Aufgaben direkt aus der Aufnahme', () => {
     await signUp(page, { waitAI: false });
     await record(page);
     await processed(page);
-    await expect(page.locator('.pipe')).toContainText('Zusammenfassung fehlgeschlagen');
+    await expect(page.locator('.pipe')).toContainText('Überarbeitung fehlgeschlagen');
     await expect(todos(page)).toHaveCount(2);
   });
 });

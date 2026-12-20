@@ -6,9 +6,10 @@ test.describe('Startseite: Sprechen → Stichpunkte → Aufgaben', () => {
   test('Aufnahme wird automatisch ausgewertet, Status ist sichtbar', async ({ page }) => {
     await record(page);
     await processed(page);
-    await expect(page.locator('.pipe')).toContainText('Text erkannt (wird nicht gespeichert)');
-    await expect(page.locator('.pipe')).toContainText('2 Aufgaben erkannt');
-    await expect(page.locator('.pipe')).toContainText('Zusammengefasst');
+    await expect(page.locator('.pipe')).toContainText('Transkribiert');
+    await expect(page.locator('.pipe')).toContainText('2 Aufgaben erstellt');
+    await expect(page.locator('.pipe')).toContainText('Überarbeitet');
+    await expect(page.locator('.pipe li').last()).toContainText('Zwischenspeicher gelöscht');
     await expect(page.locator('.mini-e .pts li')).toHaveCount(3);
     await expect(page.locator('.next li')).toHaveCount(2);
   });
