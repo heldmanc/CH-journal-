@@ -3,6 +3,8 @@
 Private, encrypted, offline-first PWA (vanilla JS, no build step) hosted on GitHub Pages.
 These rules apply to **every** change, by humans or by Claude.
 
+**Shared standards come from [heldmanc/DEV-box](https://github.com/heldmanc/DEV-box)** (rules, templates, skills in `.claude/skills/`). This app is the reference implementation; when DEV-box rules change, adopt them here.
+
 ## Architecture
 | File | Responsibility |
 |---|---|
