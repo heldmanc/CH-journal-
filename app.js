@@ -3,6 +3,7 @@
 // Der Schlüssel entsteht aus deinem Passwort und existiert nur im Arbeitsspeicher, solange die App entsperrt ist.
 import * as AI from './ai.js';
 import * as HOMESRV from './home.js';
+import './feedback-client.js';
 import { errText, VERSION, issueUrl, extractTodos, sameTodo, isHallucination, isSilent, esc, pad, ymd, pd, addD, today, monday, isoW, mKey, dim, uid, MON, DOW, fD, hm, mmss, curPeriod, shiftP, pLabel, pShort, pEnd, SNAME, SNEXT, icsEsc, ics, fileSafe, WD, MN, NUMW, parseWhen, whenLabel, BYDAY } from './lib.js';
 
 const $ = (s, r = document) => r.querySelector(s);
@@ -850,7 +851,7 @@ function vSet() {
   <section class="sec"><h2>Privatsphäre</h2>
   <ul class="priv">
     <li>Alle Einträge, Aufnahmen und Ziele liegen <b>verschlüsselt (AES-256)</b> nur auf diesem Gerät. Ohne dein Passwort kann sie niemand lesen — auch nicht das Betriebssystem, Backups oder ein Anbieter.</li>
-    ${HOMESRV.HOME ? '<li>Zum Auswerten gehen Aufnahme und Text verschlüsselt über Tailscale an <b>deinen eigenen Mac</b>. Er speichert beides nicht.</li><li>Bei einem Fehler schickt die App <b>automatisch einen technischen Bericht</b> an GitHub. Er ist öffentlich und enthält nie Einträge.</li>' : ''}
+    ${HOMESRV.HOME ? '<li>Zum Auswerten gehen Aufnahme und Text verschlüsselt über Tailscale an <b>deinen eigenen Mac</b>. Er speichert beides nicht.</li><li>Bei einem Fehler schickt die App <b>automatisch einen technischen Bericht</b> an GitHub. Er ist öffentlich und enthält nie Einträge.</li><li>Was du über die Feedback-Blase meldest, geht mit technischen Protokollen in dein <b>privates</b> GitHub-Repo.</li>' : ''}
     <li>Die App schickt <b>keine Einträge ins Internet</b>. Eine Sicherheitsregel im Code erlaubt nur das einmalige Herunterladen der KI-Modelle (von Hugging Face und GitHub). Dabei wird nichts von dir gesendet.</li>
     <li>Spracherkennung, Zusammenfassung und Dialog laufen mit einer <b>lokalen KI</b> auf ${HOMESRV.HOME ? 'deinem Mac' : 'deinem Gerät'}. Der erkannte Text wird <b>nie gespeichert</b>, nur die Aufgaben und die Zusammenfassung daraus.</li>
     <li>Kalender-Erinnerungen sind Dateien, die du selbst in deinen Kalender übernimmst. Nur der Titel des Ziels landet dort.</li>
@@ -909,7 +910,10 @@ async function storeCred(user, pw) {
 async function keepSession(on) {
   try { if (on) await idb.set('kv', 'session', KEY); else await idb.del('kv', 'session'); } catch {}
 }
+// Feedback-Blase (Baustein aus DEV-box): nur auf dem Heimserver, dort hört der Mac zu
+const feedback = HOMESRV.HOME ? AppFeedback({ app: 'journal', logs: diagText, person: () => META?.user, view: () => ui.tab, bottom: 92 }) : null;
 async function enter() {
+  feedback?.show(true);
   ui.reportShownNow = false;
   lockErr = ''; lockBusy = false;
   try { navigator.storage?.persist?.(); } catch {}
@@ -946,6 +950,7 @@ async function doBio() {
   catch (e) { KEY = null; S = null; lockBusy = false; lockErr = e?.name === 'NotAllowedError' ? '' : (e.message || 'Anmeldung fehlgeschlagen.'); renderLock(); }
 }
 function lock() {
+  feedback?.show(false);
   stopRec(); if (player) { player.a.pause(); player = null; }
   try { speechSynthesis.cancel(); } catch {}
   KEY = null; S = null; undo.length = 0; ui.talk = ui.edit = null; ui.busy = {}; ui.tab = 'heute'; ui.d = 0;

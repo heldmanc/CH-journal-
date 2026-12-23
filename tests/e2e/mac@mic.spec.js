@@ -90,3 +90,14 @@ test('Einstellungen nennen den Mac und bieten keine Handy-Modelle an', async ({ 
   await expect(page.locator('main')).toContainText('Sie läuft auf deinem Mac');
   await expect(page.locator('input[name=model]')).toHaveCount(0);
 });
+test('Feedback-Blase: verdeckt die Navigation nicht, schickt keine Einträge mit', async ({ page, mac }) => {
+  const got = []; await page.route('**/api/feedback', r => { got.push(r.request().postDataJSON()); return r.fulfill({ json: { saved: true } }); });
+  await start(page);
+  await seed(page, "S.entries.push({ id: 'x', date: '2026-01-01', ts: 1, points: ['GEHEIMNIS'] })");
+  const bubble = page.getByRole('button', { name: 'Feedback geben' }), b = await bubble.boundingBox();
+  for (const t of await page.locator('nav.bottom button').all()) if (await t.isVisible()) expect((await t.boundingBox()).y).toBeGreaterThanOrEqual(b.y + b.height);
+  await bubble.click(); await page.getByLabel('Deine Meldung').fill('Dunkler Modus wäre schön'); await page.getByRole('button', { name: 'Absenden' }).click();
+  await expect.poll(() => got.length).toBe(1);
+  expect(got[0]).toMatchObject({ app: 'journal', kind: 'idee', text: 'Dunkler Modus wäre schön' }); expect(JSON.stringify(got)).not.toContain('GEHEIMNIS');
+  await expect(page.getByRole('dialog', { name: 'Was möchtest du melden?' })).toBeHidden(); await page.locator('[data-a=tab][data-t=set]').first().click(); await page.locator('[data-a=lock]').first().click(); await expect(bubble).toBeHidden();
+});
