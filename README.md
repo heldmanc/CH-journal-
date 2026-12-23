@@ -60,3 +60,6 @@ Auf GitHub laufen dieselben Tests bei jedem Push (Reiter „Actions“).
 ## Fehler melden
 Einstellungen → Diagnose → „Fehlerbericht an Claude senden“ öffnet ein fertig ausgefülltes GitHub-Issue
 (nur Technik und Fehlermeldungen, keine Einträge). Nach einem Fehler fragt die App einmal von selbst nach.
+
+## Auf dem Heimserver
+Unter `/journal/` auf dem eigenen Mac übernimmt der Mac Spracherkennung und Zusammenfassung. Das Handy lädt keine Modelle. Ist der Mac nicht erreichbar, bleibt die Aufnahme verschlüsselt auf dem Handy und wird später automatisch ausgewertet. Fehler werden als technischer Bericht automatisch gemeldet.

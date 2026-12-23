@@ -8,7 +8,7 @@
     "test": "npm run test:unit && npm run test:e2e",
     "test:unit": "TZ=Europe/Berlin node --test tests/unit/*.test.js",
     "test:e2e": "playwright test",
-    "check": "node --check app.js && node --check ai.js && node --check lib.js && node --check sw.js",
+    "check": "node --check app.js && node --check ai.js && node --check home.js && node --check lib.js && node --check sw.js",
     "serve": "node tests/serve.mjs",
     "hooks": "git config core.hooksPath .githooks"
   },

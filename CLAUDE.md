@@ -12,12 +12,14 @@ These rules apply to **every** change, by humans or by Claude.
 | `app.js` | UI, state, encryption, storage, event handling |
 | `lib.js` | Pure helpers with no browser dependency (dates, German time parsing, periods, `.ics`). **New pure logic goes here** so it can be unit-tested. |
 | `ai.js` | Local AI (WebLLM + Whisper). Has a localhost-only mock (`localStorage['bujo.mockAI']='1'`) used by tests |
+| `home.js` | Journal auf dem Heimserver (Pfad `/journal/`): Mac erkennt und fasst zusammen (`/api/ai/listen`, `/api/ai/chat`), meldet Fehler (`/api/report`). Test-Schalter `localStorage['bujo.mockHome']='1'` |
 | `sw.js` | Offline cache. Never reloads the page by itself |
 | `tests/unit/` | `node:test` unit tests for `lib.js` |
 | `tests/e2e/` | Playwright end-to-end tests, one spec per area, run on Android (Pixel 7) and desktop Chrome |
 
 ## Diagnostics from users (read these first)
-- The app sends nothing by itself. After an error it asks once, and in Settings → Diagnose there is „Fehlerbericht an Claude senden“: it opens a prefilled GitHub issue (title starts with `Diagnose`, label `diagnose`) with version, device, AI state and the error log — never journal content.
+- On the home server (`HOME`) new errors are reported automatically through the Mac (`autoReport`, the user asked for this on 2026-12-23); only technical text, never journal content. „Nothing heard“ and „Mac not reachable“ are not errors and are not reported.
+- On GitHub Pages the app sends nothing by itself. After an error it asks once, and in Settings → Diagnose there is „Fehlerbericht an Claude senden“: it opens a prefilled GitHub issue (title starts with `Diagnose`, label `diagnose`) with version, device, AI state and the error log — never journal content.
 - **At the start of every session on this repo, read open diagnostic issues first:**
   `curl -s "https://api.github.com/repos/heldmanc/CH-journal-/issues?state=open&per_page=20"` and look at titles starting with `Diagnose`.
 - Fix each one following this workflow (reproduce as a failing test first), and mention `Fixes #<n>` in the commit so GitHub closes it.
@@ -36,9 +38,10 @@ A change is done only when all of these hold:
 - Every bug fix has a regression test that fails without the fix.
 - `npm test` passes locally and CI is green on both projects (android, desktop).
 - No JavaScript errors in the console (the test fixture fails on any).
-- Privacy: the transcript is kept only as an encrypted buffer `entry.tmp` until to-dos and summary are done (so a crash can resume), then deleted (`clearTmp`); dialog text lives only in memory (`memChat`). Long-term only derived results (to-dos, summary points, insights) are stored; audio is deleted after processing unless `keepAudio`. Data at rest stays AES-GCM encrypted; no plaintext in IndexedDB or localStorage; no new network hosts outside the CSP allowlist; nothing user-specific leaves the device.
+- Privacy: the transcript is kept only as an encrypted buffer `entry.tmp` until to-dos and summary are done (so a crash can resume), then deleted (`clearTmp`); dialog text lives only in memory (`memChat`). Long-term only derived results (to-dos, summary points, insights) are stored; audio is deleted after processing unless `keepAudio`. Data at rest stays AES-GCM encrypted; no plaintext in IndexedDB or localStorage; no new network hosts outside the CSP allowlist; nothing user-specific leaves the device, except audio and text sent to the user's own Mac over Tailscale in `HOME` mode (the Mac stores neither).
 - UX: works at 360 px width without sideways scrolling, in light and dark theme, touch targets ≥ 40 px, nothing hidden behind the bottom navigation, typed input survives re-renders, the app never reloads itself.
 - Failures are visible: every processing step shows its status on the entry (`pipe`) and errors go to the diagnostics log (`logErr`), never only to a toast.
+- Memory: in `HOME` mode the phone must never load a model or start an AI worker (issue #2). If the Mac is away, entries wait (`e.mac`) and `retryMac` continues; nothing is lost.
 - Robustness: async work (AI, saving) never writes into stale state — always re-read by id (`entryById`); saving is immediate and flushed on `pagehide`.
 - Docs: README updated when usage changes; this file updated when rules change.
 

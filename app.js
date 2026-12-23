@@ -2,6 +2,7 @@
 // Alle Einträge liegen AES-256-verschlüsselt in IndexedDB auf diesem Gerät.
 // Der Schlüssel entsteht aus deinem Passwort und existiert nur im Arbeitsspeicher, solange die App entsperrt ist.
 import * as AI from './ai.js';
+import * as HOMESRV from './home.js';
 import { errText, VERSION, issueUrl, extractTodos, sameTodo, isHallucination, isSilent, esc, pad, ymd, pd, addD, today, monday, isoW, mKey, dim, uid, MON, DOW, fD, hm, mmss, curPeriod, shiftP, pLabel, pShort, pEnd, SNAME, SNEXT, icsEsc, ics, fileSafe, WD, MN, NUMW, parseWhen, whenLabel, BYDAY } from './lib.js';
 
 const $ = (s, r = document) => r.querySelector(s);
@@ -182,7 +183,8 @@ const mark = (k, v) => { try { v == null ? localStorage.removeItem(k) : localSto
 const pipe = (id, p) => { ui.pipe[id] = { ...(ui.pipe[id] || {}), ...p }; renderSoft(); };
 // Fehlerberichte gehen als GitHub-Issue an dieses Repo (Claude liest sie dort)
 const REPO = 'heldmanc/CH-journal-';
-const reportUrl = () => issueUrl(REPO, `Diagnose ${VERSION}: ${diag.length ? diag[diag.length - 1].slice(20, 90) : 'Bericht'}`, '<!-- Automatischer Bericht aus der App. Enthält keine Einträge. Optional unten beschreiben, was passiert ist. -->\n\n```\n' + diagText() + '\n```\n\nWas ist passiert?\n');
+const reportTitle = () => `Diagnose ${VERSION}: ${diag.length ? diag[diag.length - 1].slice(20, 90) : 'Bericht'}`;
+const reportUrl = () => issueUrl(REPO, reportTitle(), '<!-- Automatischer Bericht aus der App. Enthält keine Einträge. Optional unten beschreiben, was passiert ist. -->\n\n```\n' + diagText() + '\n```\n\nWas ist passiert?\n');
 // Fehlerprotokoll für die Diagnose (nur Fehlermeldungen, nie Inhalte)
 const diag = (() => { try { return JSON.parse(localStorage.getItem('bujo.diag') || '[]'); } catch { return []; } })();
 // Spuren: jeder Verarbeitungsschritt wird sofort (synchron, absturzsicher) notiert — nur Technik, nie Inhalte
@@ -201,10 +203,23 @@ const reported = () => +(localStorage.getItem('bujo.reported') || 0);
 const reportPending = () => diag.length > reported() && !ui.reportShownNow;
 function reportDone() { try { localStorage.setItem('bujo.reported', String(diag.length)); } catch {} }
 function logErr(step, err) {
+  if (err?.offline) return trail(`${step}: Mac nicht erreichbar`); // kein Programmfehler
   diag.push(`${new Date().toISOString().slice(0, 19)} ${step}: ${errText(err).slice(0, 200)}`);
   trail(`FEHLER ${step}`);
   while (diag.length > 15) { diag.shift(); try { localStorage.setItem('bujo.reported', String(Math.max(0, reported() - 1))); } catch {} }
   try { localStorage.setItem('bujo.diag', JSON.stringify(diag)); } catch {}
+  autoReport();
+}
+// Auf dem Heimserver gehen neue Fehler von selbst an GitHub (nur Technik). Klappt das nicht, fragt die App wie bisher.
+let reportT = 0;
+function autoReport(ms = 2500) {
+  if (!HOMESRV.HOME) return;
+  clearTimeout(reportT);
+  reportT = setTimeout(async () => {
+    if (!KEY || diag.length <= reported()) return;
+    const n = diag.length;
+    if (await HOMESRV.report(reportTitle(), diagText())) { try { localStorage.setItem('bujo.reported', String(n)); } catch {} if (KEY) { renderSoft(); toast('Der Fehler wurde automatisch gemeldet.'); } }
+  }, ms);
 }
 // Sofort nach der Aufnahme: Vorhaben aus dem Text als Aufgaben übernehmen (ohne KI).
 // Muss innerhalb von mut() laufen. Gibt die Zahl neuer Aufgaben zurück.
@@ -349,6 +364,8 @@ try {
 // Eintrag immer frisch aus dem aktuellen Zustand holen: „Rückgängig“ ersetzt S durch eine Kopie,
 // laufende KI-Schritte dürfen danach nicht in veraltete Objekte schreiben.
 const entryById = id => S?.entries.find(x => x.id === id);
+// Nichts zu hören ist kein Programmfehler: anzeigen, aber nicht melden
+const heard = msg => Object.assign(new Error(msg), { heard: true });
 async function runSTT(id, blob, opts = {}) {
   if (!entryById(id)) return;
   pipe(id, { stt: 'run', todo: '', ai: '' }); ui.busy[id] = 'Erkenne Text …'; renderSoft();
@@ -358,16 +375,18 @@ async function runSTT(id, blob, opts = {}) {
     blob = blob || await loadAudio(id);
     if (!blob) throw new Error('Die Aufnahme ist nicht mehr da.');
     const pcm = await AI.toPCM(blob);
-    if (isSilent(pcm)) throw new Error('Es kam kaum Ton an. Ist das Mikrofon frei?');
-    mark('bujo.sttTry', S.set.stt);
+    if (isSilent(pcm)) throw heard('Es kam kaum Ton an. Ist das Mikrofon frei?');
+    if (!HOMESRV.HOME) mark('bujo.sttTry', S.set.stt);
     await AI.loadSTT(S.set.stt);
     t = (await AI.transcribe(pcm) || '').trim();
     mark('bujo.sttTry', null);
     AI.unloadSTT(); // Speicher frei machen, bevor das Sprachmodell lädt
-    if (isHallucination(t)) throw new Error('Keine Sprache erkannt. Sprich etwas näher am Handy.');
+    if (isHallucination(t)) throw heard('Keine Sprache erkannt. Sprich etwas näher am Handy.');
   } catch (err) {
     mark('bujo.sttTry', null); mark('bujo.procTry', null);
-    delete ui.busy[id]; logErr('Spracherkennung', err);
+    delete ui.busy[id];
+    if (err.offline) return waitForMac(id, err);
+    if (err.heard) trail(err.message); else logErr('Spracherkennung', err);
     pipe(id, { stt: 'err' });
     mut(() => { const c = entryById(id); if (c) c.err = 'Text konnte nicht erkannt werden: ' + errText(err); });
     return;
@@ -376,13 +395,39 @@ async function runSTT(id, blob, opts = {}) {
   quiet(() => { const c = entryById(id); if (c) c.tmp = t; }); pipe(id, { stt: 'ok' });
   await processText(id, opts);
 }
+// Mac nicht erreichbar: Aufnahme bzw. verschlüsselter Zwischentext bleibt liegen, retryMac macht später weiter
+function waitForMac(id, err) {
+  trail('Wartet auf den Mac');
+  mark('bujo.procTry', null);
+  delete ui.pipe[id];
+  mut(() => { const c = entryById(id); if (c) { c.mac = true; c.err = errText(err) + ' Die Auswertung folgt automatisch, deine Aufnahme ist gespeichert.'; } });
+}
+let macBusy = false;
+async function retryMac() {
+  if (!HOMESRV.HOME || !KEY || macBusy || rec) return;
+  if (diag.length > reported()) autoReport(0);
+  if (!S.entries.some(e => e.mac)) return;
+  macBusy = true;
+  try {
+    if (!await HOMESRV.ready()) return;
+    for (const { id } of S.entries.filter(e => e.mac)) {
+      if (!KEY) return;
+      quiet(() => { const c = entryById(id); if (c) { delete c.mac; delete c.err; } });
+      if (entryById(id)?.tmp) await processText(id); else await runSTT(id, null);
+      if (entryById(id)?.mac) return; // wieder weg: beim nächsten Mal weiter
+    }
+  } finally { macBusy = false; }
+}
+setInterval(retryMac, 60000);
+addEventListener('online', retryMac);
+
 // Aus dem Text (nur im Speicher) Aufgaben und Zusammenfassung ableiten, danach den Text verwerfen.
 async function processText(id, opts = {}) {
   let added = 0;
-  mut(() => { const c = entryById(id); if (c) { delete c.err; if (!c.ruled) { added = addAutoTodos(c, textOf(c)); c.nAuto = added; } } });
+  mut(() => { const c = entryById(id); if (c) { delete c.err; delete c.mac; if (!c.ruled) { added = addAutoTodos(c, textOf(c)); c.nAuto = added; } } });
   pipe(id, { todo: 'ok' }); todoToast(added);
   const gpuOk = (await AI.gpuInfo()).ok;
-  if (S.set.ai && S.set.autoSum && gpuOk) await runSum(id); else pipe(id, { ai: gpuOk ? 'skip' : 'nogpu' });
+  if (S.set.ai && S.set.autoSum && gpuOk) { if (await runSum(id) === 'wait') return; } else pipe(id, { ai: gpuOk ? 'skip' : 'nogpu' });
   if (opts.dialog && !gpuOk) toast('Rückfragen brauchen WebGPU, das dein Browser nicht hat.');
   if (opts.dialog && gpuOk) { ui.talk = id; render(); await talkStep(id); document.getElementById('e-' + id)?.querySelector('.talk')?.scrollIntoView({ behavior: 'smooth', block: 'center' }); }
   await finishEntry(id);
@@ -395,7 +440,7 @@ async function finishEntry(id) {
 }
 // Beim Start: Einträge mit Zwischenspeicher wurden nicht fertig (Absturz) → nacheinander fortsetzen
 async function resumePending() {
-  for (const e of S.entries.filter(x => x.tmp)) {
+  for (const e of S.entries.filter(x => x.tmp && !x.mac)) {
     if (!KEY) return;
     const id = e.id;
     if ((e.resumeTries || 0) >= 2) {
@@ -442,7 +487,10 @@ NÄCHSTE SCHRITTE:
       added = mergeAiTodos(e, e.tasks);
     });
     todoToast(added); pipe(id, { ai: 'ok' });
-  } catch (err) { delete ui.busy[id]; logErr('Zusammenfassung', err); pipe(id, { ai: 'err', aiMsg: errText(err) }); }
+  } catch (err) {
+    delete ui.busy[id]; delete ui.live[id];
+    if (err.offline) { waitForMac(id, err); return 'wait'; }
+    logErr('Zusammenfassung', err); pipe(id, { ai: 'err', aiMsg: errText(err) }); }
 }
 function talkMsgs(e) {
   const intro = `Mein Tagebucheintrag vom ${fD(pd(e.date), { day: 'numeric', month: 'long', year: 'numeric' })}:
@@ -462,7 +510,7 @@ async function talkStep(id) {
     const out = await AI.complete(msgs, { max: 320, onText: t => { ui.stream = t; const s = $('#stream'); if (s) s.textContent = t || '…'; } });
     delete ui.busy[id]; ui.stream = '';
     chatOf(e).push({ role: 'assistant', content: out || '(keine Antwort)' }); renderSoft();
-  } catch (err) { delete ui.busy[id]; logErr('Dialog', err); renderSoft(); if (err.message !== 'KI nicht eingerichtet') toast('KI: ' + err.message); }
+  } catch (err) { delete ui.busy[id]; if (!err.offline) logErr('Dialog', err); renderSoft(); if (err.message !== 'KI nicht eingerichtet') toast('KI: ' + err.message); }
 }
 async function runInsight(id) {
   const e = entryById(id); if (!e || !chatOf(e).length) return;
@@ -592,7 +640,7 @@ function entryMini(e) {
     ${e.audio ? `<button class="ghost" data-a="play" data-id="${e.id}">${ui.play === e.id ? '■ Stopp' : '▶ anhören'}</button>` : ''}
     ${busy ? `<span class="busy">${esc(busy)}</span>` : ''}</header>
     ${pipeLine(e)}
-    ${e.err ? `<p class="note ${/noch nicht ausgewertet|App geschlossen wurde/.test(e.err) ? '' : 'err'}">${esc(e.err)} ${e.audio ? `<button class="ghost" data-a="stt" data-id="${e.id}" ${busy ? 'disabled' : ''}>${/noch nicht ausgewertet/.test(e.err) ? 'Jetzt auswerten' : 'Nochmal versuchen'}</button>` : ''}<button class="ghost" data-a="dict" data-id="${e.id}">Per Tastatur diktieren</button></p>` : ''}
+    ${e.err ? `<p class="note ${/noch nicht ausgewertet|App geschlossen wurde|folgt automatisch/.test(e.err) ? '' : 'err'}">${esc(e.err)} ${e.audio ? `<button class="ghost" data-a="stt" data-id="${e.id}" ${busy ? 'disabled' : ''}>${/noch nicht ausgewertet/.test(e.err) ? 'Jetzt auswerten' : 'Nochmal versuchen'}</button>` : ''}<button class="ghost" data-a="dict" data-id="${e.id}">Per Tastatur diktieren</button></p>` : ''}
     ${ui.dict === e.id ? `<form data-f="dict" data-id="${e.id}" class="write"><label for="dict-txt">Tippe auf das Mikrofon deiner Tastatur und sprich. Daraus entstehen die Aufgaben, der Text wird danach gelöscht.</label><textarea id="dict-txt" rows="4"></textarea><div class="row"><button class="btn">Auswerten</button><button type="button" class="ghost" data-a="dictx">Abbrechen</button></div></form>` : ''}
     ${busy === 'Fasse zusammen …' ? `<p class="txt muted" id="live-${e.id}">${esc(ui.live[e.id] || '')}</p>` : ''}
     ${full && mine.length ? `<p class="lbl">Aufgaben</p><ul class="pts">${mine.map(t => `<li>${t.done ? '<s>' + esc(t.text) + '</s>' : esc(t.text)}</li>`).join('')}</ul>` : ''}
@@ -619,10 +667,10 @@ function vSetup() {
   return `<section class="page"><h1>Willkommen${META.user ? ', ' + esc(META.user) : ''}</h1>
   <p>So funktioniert dein Journal: Tippen, erzählen, nochmal tippen. Daraus werden automatisch Stichpunkte, Aufgaben und Vorschläge.</p>
   <h2>Lokale KI</h2>
-  <p>Damit das klappt, lädt die App einmalig eine kleine KI auf dein Handy (${m.label}, ${m.size}). Am besten im WLAN. Danach läuft alles offline, nichts verlässt dein Handy.</p>
+  ${HOMESRV.HOME ? '<p>Zuhören und Zusammenfassen übernimmt dein Mac. Dein Handy lädt nichts herunter. Der Mac speichert weder Ton noch Text.</p>' : `<p>Damit das klappt, lädt die App einmalig eine kleine KI auf dein Handy (${m.label}, ${m.size}). Am besten im WLAN. Danach läuft alles offline, nichts verlässt dein Handy.</p>`}
   ${g && !g.ok ? '<p class="note">Dein Browser kann keine Zusammenfassung (kein WebGPU). Die Spracherkennung klappt trotzdem.</p>' : ''}
   <div class="row"><button class="btn hi" data-a="setupgo">Los geht's</button></div>
-  <p class="small muted">Das Modell kannst du später in den Einstellungen wechseln.</p>
+  ${HOMESRV.HOME ? '' : '<p class="small muted">Das Modell kannst du später in den Einstellungen wechseln.</p>'}
   ${ui.bioAv && !ui.bio && pendingPw ? `<h2>${BIO_NAME}</h2><p>Statt Passwort beim Öffnen.</p><button class="btn alt" data-a="setupbio">${BIO_NAME} einschalten</button>` : ''}
   </section>`;
 }
@@ -774,17 +822,17 @@ function vSet() {
   const a = AI.st, g = a.gpu;
   const pct = x => Math.round((x || 0) * 100);
   return `  <section class="sec"><h2>Lokale KI</h2>
-  <p>Die KI ist <b>${S.set.ai ? 'eingeschaltet' : 'ausgeschaltet'}</b>. Sie läuft nur auf deinem Gerät und startet, sobald du etwas aufnimmst.</p>
+  <p>Die KI ist <b>${S.set.ai ? 'eingeschaltet' : 'ausgeschaltet'}</b>. ${HOMESRV.HOME ? 'Sie läuft auf deinem Mac. Dein Handy lädt keine Modelle.' : 'Sie läuft nur auf deinem Gerät und startet, sobald du etwas aufnimmst.'}</p>
   ${g && !g.ok ? '<div class="note err">Dieser Browser bietet kein WebGPU. Spracherkennung funktioniert, Zusammenfassung und Dialog nicht. Am besten: aktuelles Chrome auf Android oder Safari ab iOS 26.</div>' : ''}
-  <div id="ai-status">${aiStatus()}</div>
-  <div class="row">${AI.st.llm === 'ready' && AI.st.stt === 'ready' ? '' : '<button class="btn hi" data-a="aiload">Jetzt laden</button>'}<button class="ghost" data-a="aitoggle">${S.set.ai ? 'KI ausschalten' : 'KI einschalten'}</button></div>
-  <h3>Sprachmodell</h3>
+  ${HOMESRV.HOME ? '' : `<div id="ai-status">${aiStatus()}</div>`}
+  <div class="row">${HOMESRV.HOME || (AI.st.llm === 'ready' && AI.st.stt === 'ready') ? '' : '<button class="btn hi" data-a="aiload">Jetzt laden</button>'}<button class="ghost" data-a="aitoggle">${S.set.ai ? 'KI ausschalten' : 'KI einschalten'}</button></div>
+  ${HOMESRV.HOME ? '' : `<h3>Sprachmodell</h3>
   ${Object.entries(AI.MODELS).map(([k, m]) => `<label class="opt"><input type="radio" name="model" value="${k}" data-a="setmodel" ${S.set.model === k ? 'checked' : ''}><span><b>${m.label} · ${m.size}</b><span class="muted small">${m.hint}${k === defaultModel() ? ' · empfohlen für dein Gerät' : ''}</span></span></label>`).join('')}
   <h3>Spracherkennung</h3>
-  ${Object.entries(AI.STT).map(([k, m]) => `<label class="opt"><input type="radio" name="stt" value="${k}" data-a="setstt" ${S.set.stt === k ? 'checked' : ''}><span><b>${m.label} · ${m.size}</b></span></label>`).join('')}
+  ${Object.entries(AI.STT).map(([k, m]) => `<label class="opt"><input type="radio" name="stt" value="${k}" data-a="setstt" ${S.set.stt === k ? 'checked' : ''}><span><b>${m.label} · ${m.size}</b></span></label>`).join('')}`}
   <label class="opt"><input type="checkbox" data-a="setauto" data-k="autoSum" ${S.set.autoSum ? 'checked' : ''}><span><b>Automatisch zusammenfassen</b><span class="muted small">Aus: nur Text, keine Stichpunkte und Aufgaben</span></span></label>
   <label class="opt"><input type="checkbox" data-a="setauto" data-k="keepAudio" ${S.set.keepAudio ? 'checked' : ''}><span><b>Sprachaufnahme zum Anhören behalten</b><span class="muted small">Aus: Nach der Auswertung wird die Aufnahme gelöscht. Der erkannte Text wird nie gespeichert, nur Aufgaben und Zusammenfassung.</span></span></label>
-  ${S.set.ai ? '<button class="ghost" data-a="aidel">Heruntergeladene Modelle löschen</button>' : ''}
+  ${S.set.ai && !HOMESRV.HOME ? '<button class="ghost" data-a="aidel">Heruntergeladene Modelle löschen</button>' : ''}
   </section>
 <section class="sec"><h2>Anmeldung</h2>
   <p>Angemeldet als <b>${esc(META.user || '–')}</b>.</p>
@@ -802,8 +850,9 @@ function vSet() {
   <section class="sec"><h2>Privatsphäre</h2>
   <ul class="priv">
     <li>Alle Einträge, Aufnahmen und Ziele liegen <b>verschlüsselt (AES-256)</b> nur auf diesem Gerät. Ohne dein Passwort kann sie niemand lesen — auch nicht das Betriebssystem, Backups oder ein Anbieter.</li>
-    <li>Die App schickt <b>keine Daten ins Internet</b>. Eine Sicherheitsregel im Code erlaubt nur das einmalige Herunterladen der KI-Modelle (von Hugging Face und GitHub). Dabei wird nichts von dir gesendet.</li>
-    <li>Spracherkennung, Zusammenfassung und Dialog laufen mit einer <b>lokalen KI</b> auf deinem Gerät. Der erkannte Text wird <b>nie gespeichert</b>, nur die Aufgaben und die Zusammenfassung daraus.</li>
+    ${HOMESRV.HOME ? '<li>Zum Auswerten gehen Aufnahme und Text verschlüsselt über Tailscale an <b>deinen eigenen Mac</b>. Er speichert beides nicht.</li><li>Bei einem Fehler schickt die App <b>automatisch einen technischen Bericht</b> an GitHub. Er ist öffentlich und enthält nie Einträge.</li>' : ''}
+    <li>Die App schickt <b>keine Einträge ins Internet</b>. Eine Sicherheitsregel im Code erlaubt nur das einmalige Herunterladen der KI-Modelle (von Hugging Face und GitHub). Dabei wird nichts von dir gesendet.</li>
+    <li>Spracherkennung, Zusammenfassung und Dialog laufen mit einer <b>lokalen KI</b> auf ${HOMESRV.HOME ? 'deinem Mac' : 'deinem Gerät'}. Der erkannte Text wird <b>nie gespeichert</b>, nur die Aufgaben und die Zusammenfassung daraus.</li>
     <li>Kalender-Erinnerungen sind Dateien, die du selbst in deinen Kalender übernimmst. Nur der Titel des Ziels landet dort.</li>
     <li>Passwort vergessen heißt Daten weg. Es gibt keine Hintertür. Mach ab und zu ein verschlüsseltes Backup.</li>
   </ul></section>
@@ -881,14 +930,15 @@ async function enter() {
   // Aufnahmen, die nie ausgewertet wurden (z. B. nach Absturz in einer älteren Version), wieder anbieten
   const open = S.entries.filter(e => e.audio && !e.ruled && !e.err && !e.tmp && !e.points?.length);
   if (open.length) mut(() => { for (const x of open) { const c = entryById(x.id); if (c) c.err = 'Diese Aufnahme wurde noch nicht ausgewertet.'; } });
-  if (S.entries.some(e => e.tmp)) setTimeout(() => resumePending().catch(err => logErr('Fortsetzen', err)), 600);
+  setTimeout(retryMac, 800);
+  if (S.entries.some(e => e.tmp && !e.mac)) setTimeout(() => resumePending().catch(err => logErr('Fortsetzen', err)), 600);
   if (crashed && S.set.model === crashed && !leftApp) {
     const down = { big: 'std', std: 'light' }[crashed];
     if (down) { S.set.model = down; save(); toast(`Das KI-Modell war zu groß für dein Handy. Ich nehme jetzt „${AI.MODELS[down].label}“.`); }
     else { S.set.autoSum = false; save(); toast('Dein Handy schafft das Sprachmodell nicht. Die Spracherkennung läuft weiter.'); }
   }
   if (safeMode) toast('Die App ist mehrmals neu gestartet. Die KI startet erst, wenn du sie brauchst.');
-  if (location.hostname === 'localhost') window.__t = { get S() { return S; }, render, mut, undo, ai: AI };
+  if (location.hostname === 'localhost') window.__t = { get S() { return S; }, render, mut, undo, ai: AI, retryMac, logErr };
 }
 async function doBio() {
   lockBusy = true; lockErr = ''; renderLock();
@@ -1159,7 +1209,7 @@ function diagText() {
   return [`Version: ${VERSION} · Cache ${navigator.serviceWorker?.controller ? 'aktiv' : 'aus'}`,
     `Browser: ${navigator.userAgent.replace(/\s*\(KHTML[^)]*\)/, '').slice(0, 160)}`,
     `Arbeitsspeicher: ${navigator.deviceMemory ? navigator.deviceMemory + ' GB' : 'unbekannt'} · WebGPU: ${g ? (g.ok ? 'ja' + (g.f16 ? ' (f16)' : '') : 'nein') : 'nicht geprüft'}`,
-    `KI: ${S.set.ai ? 'an' : 'aus'} · Modell ${S.set.model} · Spracherkennung ${S.set.stt}`,
+    `KI: ${S.set.ai ? 'an' : 'aus'}${HOMESRV.HOME ? ' (Mac)' : ''} · Modell ${S.set.model} · Spracherkennung ${S.set.stt}`,
     `Status: Spracherkennung ${a.stt}${a.stt === 'loading' ? ' ' + Math.round(a.sttP * 100) + '%' : ''} · Sprachmodell ${a.llm}${a.llm === 'loading' ? ' ' + Math.round(a.llmP * 100) + '%' : ''}`,
     `Einträge ${S.entries.length} · Aufgaben ${S.todos.length}`,
     'Letzte Fehler:', ...(diag.length ? diag.slice(-8) : ['keine']),
@@ -1203,6 +1253,7 @@ let hiddenAt = 0;
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) { hiddenAt = Date.now(); noteLeave(); flushSave(); if (rec) stopRec(); }
   else {
+    setTimeout(retryMac, 500);
     mark('bujo.left', null); // zurück in der App: ein späterer Abbruch wäre wieder ein Absturz
     if (KEY && hiddenAt && Date.now() - hiddenAt > 5 * 60e3) idb.get('kv', 'bio').then(b => { if (b || !remember) lock(); }).catch(() => {});
   }

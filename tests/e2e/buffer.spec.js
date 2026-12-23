@@ -54,7 +54,7 @@ test.describe('Zwischenspeicher für den erkannten Text', () => {
 
   test('stürzt es immer wieder ab, wird ohne Zusammenfassung abgeschlossen', async ({ page }) => {
     await signUp(page);
-    await seed(page, "S.entries.push({ id: 'x2', date: '2026-12-20', ts: Date.now(), audio: false, ruled: true, resumeTries: 2, tmp: 'Ich muss Milch kaufen.' })");
+    await seed(page, "S.entries.push({ id: 'x2', date: new Date().toLocaleDateString('sv'), ts: Date.now(), audio: false, ruled: true, resumeTries: 2, tmp: 'Ich muss Milch kaufen.' })");
     await page.waitForTimeout(300);
     await page.reload();
     await expect(page.locator('.mini-e .note.err')).toContainText('ohne Zusammenfassung');

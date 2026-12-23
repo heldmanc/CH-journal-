@@ -1,5 +1,7 @@
 // Lokale KI: Sprachmodell (WebLLM, WebGPU) und Spracherkennung (Whisper, WASM).
 // Alles läuft im Browser. Aus dem Netz werden nur die Modelldateien einmalig geladen.
+// Auf dem Heimserver (HOME) rechnet stattdessen der eigene Mac, siehe home.js.
+import { HOME, transcribe as macListen, complete as macComplete } from './home.js';
 
 export const MODELS = {
   light: { base: 'Qwen3-0.6B', label: 'Leicht', size: 'ca. 0,5 GB', hint: 'für ältere Handys, einfache Antworten' },
@@ -13,7 +15,7 @@ export const STT = {
 };
 
 // Nur für automatische Tests auf dem eigenen Rechner (localhost): simulierte KI
-const MOCK = (() => { try { return location.hostname === 'localhost' && localStorage.getItem('bujo.mockAI') === '1'; } catch { return false; } })();
+const MOCK = !HOME && (() => { try { return location.hostname === 'localhost' && localStorage.getItem('bujo.mockAI') === '1'; } catch { return false; } })();
 const wait = ms => new Promise(r => setTimeout(r, ms));
 // Spuren für die Fehlersuche: die App speichert sie absturzsicher (siehe app.js trail)
 let onTrail = () => {};
@@ -29,6 +31,7 @@ let webllm = null, engine = null, llmLoading = null;
 const lib = async () => webllm || (webllm = await import('./vendor/web-llm.js'));
 
 export async function gpuInfo() {
+  if (HOME) return (st.gpu = { ok: true, f16: false, mac: true });
   if (MOCK) return (st.gpu = { ok: localStorage.getItem('bujo.mockNoGpu') !== '1', f16: true });
   if (st.gpu) return st.gpu;
   let r = { ok: false, f16: false };
@@ -43,11 +46,13 @@ export async function gpuInfo() {
 const modelId = async key => { const g = await gpuInfo(); return `${MODELS[key].base}-${g.f16 ? 'q4f16_1' : 'q4f32_1'}-MLC`; };
 
 export async function llmCached(key) {
+  if (HOME) return true;
   if (MOCK) return st.llm === 'ready';
   try { const w = await lib(); return await w.hasModelInCache(await modelId(key)); } catch { return false; }
 }
 
 export function loadLLM(key) {
+  if (HOME) { engine = { mac: true }; st.llm = 'ready'; st.llmKey = key; return Promise.resolve(engine); }
   if (engine && st.llmKey === key) return Promise.resolve(engine);
   if (llmLoading && st.llmKey === key) return llmLoading;
   st.llmKey = key; st.llm = 'loading'; st.llmP = 0; st.llmText = 'Startet …'; st.err = ''; emit();
@@ -72,7 +77,8 @@ const clean = t => t.replace(/<think>[\s\S]*?(<\/think>|$)/g, '').trim();
 
 export async function complete(messages, { onText, max = 500, temp = 0.6 } = {}) {
   if (!engine) throw new Error('Die lokale KI ist noch nicht gestartet.');
-  onTrail('Sprachmodell: Anfrage gestartet');
+  onTrail('Sprachmodell: Anfrage gestartet' + (HOME ? ' (Mac)' : ''));
+  if (HOME) return macComplete(messages, { onText, max, temp, clean });
   if (MOCK) {
     if (localStorage.getItem('bujo.mockLlmFail')) throw new Error('Test: Sprachmodell abgestürzt');
     if (localStorage.getItem('bujo.mockLlmFailObj')) throw { reason: 'GPU-Gerät verloren', code: 3 };
@@ -98,6 +104,7 @@ let sttW = null, sttReady = null, seq = 0;
 const pending = new Map();
 const files = {};
 export function loadSTT(key) {
+  if (HOME) { st.stt = 'ready'; st.sttKey = key; return (sttReady = Promise.resolve()); }
   if (sttReady && st.sttKey === key) return sttReady;
   onTrail(`Spracherkennung: lädt ${key}`);
   if (MOCK) { st.sttKey = key; st.stt = 'loading'; emit(); return (sttReady = (async () => { for (let i = 1; i <= 4; i++) { await wait(120); st.sttP = i / 4; emit(); } st.stt = 'ready'; emit(); })()); }
@@ -124,12 +131,14 @@ export function loadSTT(key) {
 }
 // Gibt den Arbeitsspeicher der Spracherkennung frei (vor dem Laden des Sprachmodells)
 export function unloadSTT() {
+  if (HOME) return;
   try { sttW?.terminate(); } catch {}
   sttW = null; sttReady = null; st.stt = 'off'; st.sttKey = null; st.sttP = 0; emit();
 }
 export async function transcribe(pcm) {
   if (!sttReady) throw new Error('Spracherkennung ist nicht gestartet.');
-  onTrail(`Spracherkennung: Erkennung gestartet (${Math.round(pcm.length / 16000)} s Audio)`);
+  onTrail(`Spracherkennung: Erkennung gestartet (${Math.round(pcm.length / 16000)} s Audio${HOME ? ', Mac' : ''})`);
+  if (HOME) return macListen(pcm);
   if (MOCK) { await sttReady; await wait(300 + +(localStorage.getItem('bujo.mockSttDelay') || 0)); if (localStorage.getItem('bujo.mockSttFail')) throw new Error('Test: Spracherkennung fehlgeschlagen'); return localStorage.getItem('bujo.mockText') ?? 'Heute war viel los. Samstag um 15 Uhr will ich Papa anrufen und mit Philipp das QA2-Thema klären.'; }
   await sttReady;
   const id = ++seq;
