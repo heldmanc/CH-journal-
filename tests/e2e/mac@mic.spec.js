@@ -3,16 +3,19 @@ import { test as base, expect, signUp, record, state, seed } from './fixtures.js
 
 const TEXT = 'Heute war viel los. Samstag um 15 Uhr will ich Papa anrufen.';
 const SUM = 'KERNPUNKTE:\n- Der Tag war voll\nTHEMEN: Familie\nVORHABEN:\n- Samstag um 15 Uhr Papa anrufen\nNÄCHSTE SCHRITTE:\n- Mach eine Pause';
+const ton = sek => { const n = Math.round(8000 * sek), b = Buffer.alloc(44 + n * 2); b.write('RIFF'); b.writeUInt32LE(36 + n * 2, 4); b.write('WAVEfmt ', 8); b.writeUInt32LE(16, 16); b.writeUInt16LE(1, 20); b.writeUInt16LE(1, 22); b.writeUInt32LE(8000, 24); b.writeUInt32LE(16000, 28); b.writeUInt16LE(2, 32); b.writeUInt16LE(16, 34); b.write('data', 36); b.writeUInt32LE(n * 2, 40); return b; };
 const test = base.extend({
   mac: async ({ page }, use) => {
-    const m = { up: true, text: TEXT, listenStatus: 200, chat: 'ok', sent: true, listened: [], reports: [], heavy: [] };
+    const m = { heard: null, said: [], reply: null, asked: [], up: true, text: TEXT, listenStatus: 200, chat: 'ok', sent: true, listened: [], reports: [], heavy: [] };
     await page.addInitScript(() => localStorage.setItem('bujo.mockHome', '1'));
     page.on('request', r => { if (/worker\.js|web-llm|transformers|\.wasm|huggingface/.test(r.url())) m.heavy.push(r.url()); });
     await page.route('**/api/**', async r => {
       const p = new URL(r.request().url()).pathname;
       if (!m.up) return r.abort();
       if (p === '/api/status') return r.fulfill({ json: { ai: { ok: true }, voice: { ok: true } } });
-      if (p === '/api/ai/listen') { m.listened.push(r.request().postDataBuffer().length); return m.listenStatus === 200 ? r.fulfill({ json: { text: m.text } }) : r.fulfill({ status: m.listenStatus, json: { error: 'Testfehler' } }); }
+      if (p === '/api/ai/listen') { m.listened.push(r.request().postDataBuffer().length); return m.listenStatus === 200 ? r.fulfill({ json: { text: m.heard ? m.heard.shift() || '' : m.text } }) : r.fulfill({ status: m.listenStatus, json: { error: 'Testfehler' } }); }
+      if (p === '/api/ai/say') { m.said.push(r.request().postDataJSON().text); return m.noVoice ? r.fulfill({ status: 503, json: { error: 'x' } }) : r.fulfill({ contentType: 'audio/wav', body: ton(m.lang || 0.2) }); }
+      if (p === '/api/ai/chat' && m.reply) { const b = r.request().postDataJSON().messages; m.asked.push(b); const t = m.reply(b); return r.fulfill({ contentType: 'application/x-ndjson', body: t.match(/[\s\S]{1,9}/g).map(c => JSON.stringify({ message: { content: c } })).join('\n') + '\n{"done":true}\n' }); }
       if (p === '/api/ai/chat') { if (m.chat === 'down') return r.abort(); const l = SUM.match(/[\s\S]{1,20}/g).map(c => JSON.stringify({ message: { content: c } })); return r.fulfill({ contentType: 'application/x-ndjson', body: l.join('\n') + '\n' + (m.chat === 'cut' ? '' : '{"done":true}\n') }); }
       if (p === '/api/report') { m.reports.push(r.request().postDataJSON()); return r.fulfill({ json: { sent: m.sent } }); }
     });
@@ -100,4 +103,35 @@ test('Feedback-Blase: verdeckt die Navigation nicht, schickt keine Einträge mit
   await expect.poll(() => got.length).toBe(1);
   expect(got[0]).toMatchObject({ app: 'journal', kind: 'idee', text: 'Dunkler Modus wäre schön' }); expect(JSON.stringify(got)).not.toContain('GEHEIMNIS');
   await expect(page.getByRole('dialog', { name: 'Was möchtest du melden?' })).toBeHidden(); await page.locator('[data-a=tab][data-t=set]').first().click(); await page.locator('[data-a=lock]').first().click(); await expect(bubble).toBeHidden();
+});
+
+// ---- Gesprächsmodus ----
+const oeffne = async (page, mac) => { await start(page); await record(page); await done(page); mac.heard = []; mac.reply = b => b.length > 2 ? 'Verstehe. Wer merkt das als Erstes?' : 'Das klingt voll. Was war davor?'; await page.click('[data-a=talk]'); await expect(page.locator('.msgs .assistant')).toHaveCount(1); };
+const knopf = page => page.locator('#sprich'), T = { timeout: 25000 };
+test('Gespräch freihändig: liest vor, erkennt Pausen, antwortet satzweise, „Fertig“ beendet; nichts wird gespeichert', async ({ page, mac }) => {
+  await page.setViewportSize({ width: 360, height: 740 }); await oeffne(page, mac); expect((await knopf(page).boundingBox()).height).toBeGreaterThanOrEqual(80); expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+  mac.heard = ['Ein Streit wegen ZEITDRUCK', '', 'Fertig.']; await knopf(page).click();
+  await expect(page.locator('.msgs .user')).toHaveText('Ein Streit wegen ZEITDRUCK', T); await expect(page.locator('.msgs .assistant')).toHaveCount(2);
+  await expect(knopf(page)).toHaveText('Gespräch starten', T); // Leeres (nur Geräusch) überspringt eine Runde, „Fertig“ beendet
+  expect(mac.said).toEqual(['Das klingt voll. Was war davor?', 'Verstehe. Wer merkt das als Erstes?', 'Gut, bis später.'].flatMap(x => mac.said.includes(x) ? [x] : x.split(/(?<=\.) /))); expect(mac.asked.at(-1).at(-1).content).toContain('ZEITDRUCK');
+  expect(JSON.stringify(await state(page))).not.toContain('ZEITDRUCK'); expect(mac.reports).toEqual([]);
+});
+test('Gespräch: Antippen unterbricht, Erkenntnisse auf Zuruf, Schließen gibt das Mikrofon frei', async ({ page, mac }) => {
+  await page.addInitScript(() => { const g = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices); window.spuren = []; navigator.mediaDevices.getUserMedia = async c => { const s = await g(c); window.spuren.push(...s.getTracks()); return s; }; });
+  await oeffne(page, mac); mac.lang = 30; await knopf(page).click(); await expect(knopf(page)).toHaveClass('speaking'); mac.lang = 0.2; mac.heard = ['Halt das bitte fest']; mac.reply = () => '- Zeitdruck macht uns gereizt'; await knopf(page).click();
+  await expect(knopf(page)).toHaveClass(/listening|hearing/); await expect.poll(async () => (await state(page)).entries[0].insight, T).toContain('gereizt'); expect(mac.said.at(-1)).toContain('bei deinem Eintrag');
+  await page.click('[data-a=talk]'); await expect(page.locator('.talk')).toHaveCount(0); expect(await page.evaluate(() => spuren.length > 0 && spuren.every(t => t.readyState === 'ended'))).toBe(true);
+});
+test('Gespräch: Mac fällt aus → verständlicher Hinweis, kein Fehlerbericht, Antippen macht weiter', async ({ page, mac }) => {
+  await oeffne(page, mac); await knopf(page).click(); await expect(knopf(page)).toHaveClass(/listening|hearing/, T); mac.up = false;
+  await expect(page.locator('.sprich')).toContainText('nicht erreichbar', T); await expect(knopf(page)).toHaveText('Gespräch starten'); expect(mac.reports).toEqual([]);
+  mac.up = true; await knopf(page).click(); await expect(knopf(page)).toHaveClass(/listening|hearing/, T);
+});
+test('Zehn Minuten Gespräch im Zeitraffer: 40 Runden ohne Hänger', async ({ page, mac }) => {
+  test.setTimeout(90000); await oeffne(page, mac);
+  const r = await page.evaluate(async () => { const m = await import('/sprechen.js'); let n = 0, zu = 0; const lauf = async () => { for (let i = 0; i < 4000 && zu < 40; i++) await new Promise(r => setTimeout(r, 5)); };
+    let da; const N = function (c) { da = c.createGain(); da.port = {}; return da; }; const alt = [window.AudioWorkletNode, AudioWorklet.prototype.addModule]; window.AudioWorkletNode = N; AudioWorklet.prototype.addModule = async () => {};
+    const g = m.createGespraech({ hoere: async () => 'Satz ' + ++n, stimme: async () => null, antworte: async () => { zu++; return zu < 40; }, onState: s => { if (s.state === 'listening') setTimeout(() => { for (let i = 0; i < 50 && g.state() !== 'thinking'; i++) da.port.onmessage({ data: new Float32Array(2400).fill(i < 10 ? 0.2 : 0) }); }); } });
+    g.tippe(); await lauf(); await new Promise(r => setTimeout(r, 50)); [window.AudioWorkletNode, AudioWorklet.prototype.addModule] = alt; return { zu, n, state: g.state() }; });
+  expect(r).toEqual({ zu: 40, n: 39, state: 'off' });
 });

@@ -8,6 +8,7 @@ Routinen-Tracker und Challenges. Alles bleibt verschlüsselt auf deinem Gerät.
 - **Lokale Spracherkennung** (Whisper) wandelt die Aufnahme in Text um – auf dem Handy.
 - **Lokale Zusammenfassung** (Qwen3) mit Themen und erkannten Vorhaben, die du per Tipp zum Wochenziel machst.
 - **Systemischer Dialog**: Auf Wunsch geht die lokale KI deinen Eintrag mit systemischen Fragen mit dir durch
+- **Gespräch** (auf dem Heimserver): einmal antippen und freihändig reden. Die App merkt, wann du fertig bist, und antwortet mit der Stimme des Macs. Antippen unterbricht, „Halt das fest“ speichert die Erkenntnisse, „Fertig“ beendet
   (zirkuläre Fragen, Wechselwirkungen, Ausnahmen, Ressourcen) und hält am Ende Erkenntnisse fest.
 - **Ziele** für Woche, Monat, Jahr – mit Bullet-Journal-Zeichen (• offen, × erledigt, > verschoben, – gestrichen),
   Ziel-Check für offen gebliebene Ziele und „Alle übernehmen“.

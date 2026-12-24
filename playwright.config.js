@@ -1,7 +1,15 @@
 import { defineConfig, devices } from '@playwright/test';
+import fs from 'node:fs'; import os from 'node:os'; import path from 'node:path';
 
 const PORT = 4173;
-const media = ['--use-fake-ui-for-media-stream', '--use-fake-device-for-media-stream'];
+// Test-Mikrofon: 1,5 s „Sprechen“, dann 3,5 s Stille, immer wieder
+const ton = path.join(os.tmpdir(), 'journal-mikrofon.wav');
+if (!process.env.TEST_WORKER_INDEX) {
+  const n = 16000 * 5, b = Buffer.alloc(44 + n * 2); b.write('RIFF'); b.writeUInt32LE(36 + n * 2, 4); b.write('WAVEfmt ', 8); b.writeUInt32LE(16, 16); b.writeUInt16LE(1, 20); b.writeUInt16LE(1, 22); b.writeUInt32LE(16000, 24); b.writeUInt32LE(32000, 28); b.writeUInt16LE(2, 32); b.writeUInt16LE(16, 34); b.write('data', 36); b.writeUInt32LE(n * 2, 40);
+  for (let i = 0; i < 24000; i++) b.writeInt16LE(Math.round(Math.sin(i / 16000 * 2 * Math.PI * 300) * 9000 * (0.6 + 0.4 * Math.sin(i / 16000 * 2 * Math.PI * 4))), 44 + i * 2);
+  fs.writeFileSync(ton, b);
+}
+const media = ['--use-fake-ui-for-media-stream', '--use-fake-device-for-media-stream', '--use-file-for-fake-audio-capture=' + ton];
 
 export default defineConfig({
   testDir: 'tests/e2e',
