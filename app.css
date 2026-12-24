@@ -301,3 +301,9 @@ button,a,summary,label{touch-action:manipulation;-webkit-tap-highlight-color:tra
 .todo li.new .t{background:linear-gradient(transparent 60%,color-mix(in srgb,var(--hi) 55%,transparent) 60%)}
 .diag{white-space:pre-wrap;font-size:12px;background:var(--soft);padding:10px;border-radius:8px;max-height:220px;overflow:auto}
 .mini-e details>summary{font-size:14px;color:var(--mute);cursor:pointer}
+
+/* Gesprächsmodus */
+.sprich{display:grid;gap:8px;justify-items:center;margin:14px 0}.sprich p{margin:0;text-align:center}
+#sprich{--laut:0;display:flex;align-items:center;justify-content:center;gap:10px;width:100%;min-height:84px;padding:12px;border:2px solid var(--ink);border-radius:18px;background:var(--hi);color:var(--hink);font:inherit;font-size:20px;font-weight:700;cursor:pointer}
+#sprich svg{width:28px;height:28px;flex:none}#sprich:disabled{background:var(--soft);color:var(--ink);opacity:1;cursor:default}
+#sprich.listening,#sprich.hearing{background:var(--card);color:var(--ink);box-shadow:inset 0 0 0 calc(2px + var(--laut)*14px) var(--hi)}#sprich.speaking{background:var(--ink);color:var(--bg)}

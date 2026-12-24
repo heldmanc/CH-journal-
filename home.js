@@ -22,7 +22,7 @@ export async function ready() { try { const s = await (await call('/api/status',
 /** 16 kHz Mono Float32 → 16-Bit, halb so groß */
 export function toInt16(pcm) { const o = new Int16Array(pcm.length); for (let i = 0; i < pcm.length; i++) o[i] = Math.max(-1, Math.min(1, pcm[i])) * 32767; return o; }
 export async function transcribe(pcm) {
-  const r = await call('/api/ai/listen', { method: 'POST', headers: { 'content-type': 'application/octet-stream' }, body: toInt16(pcm) }, 600000);
+  const r = await call('/api/ai/listen', { method: 'POST', headers: { 'content-type': 'application/octet-stream' }, body: pcm instanceof Int16Array ? pcm : toInt16(pcm) }, 600000);
   return (await r.json()).text || '';
 }
 export async function complete(messages, { onText, max, temp, clean }) {
@@ -40,6 +40,11 @@ export async function complete(messages, { onText, max, temp, clean }) {
   } catch { throw fail(AWAY, true); }
   if (!done) throw fail(AWAY, true); // mitten in der Antwort abgebrochen
   return clean(t);
+}
+/** Vorlesen mit der Mac-Stimme. null: Der Mac kann es (noch) nicht, dann spricht das Handy */
+export async function say(text) {
+  let r; try { r = await fetch('/api/ai/say', { ...json({ text }), signal: AbortSignal.timeout(30000) }); } catch { throw fail(AWAY, true); }
+  return r.ok ? r.arrayBuffer() : null;
 }
 /** Fehlerbericht über den Mac an GitHub. Gibt true zurück, wenn er angekommen ist. */
 export async function report(title, body) { try { return (await (await call('/api/report', json({ app: 'journal', title, body }), 20000)).json()).sent === true; } catch { return false; } }

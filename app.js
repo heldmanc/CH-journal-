@@ -4,6 +4,7 @@
 import * as AI from './ai.js';
 import * as HOMESRV from './home.js';
 import './feedback-client.js';
+import { createGespraech, saetze } from './sprechen.js';
 import { errText, VERSION, issueUrl, extractTodos, sameTodo, isHallucination, isSilent, esc, pad, ymd, pd, addD, today, monday, isoW, mKey, dim, uid, MON, DOW, fD, hm, mmss, curPeriod, shiftP, pLabel, pShort, pEnd, SNAME, SNEXT, icsEsc, ics, fileSafe, WD, MN, NUMW, parseWhen, whenLabel, BYDAY } from './lib.js';
 
 const $ = (s, r = document) => r.querySelector(s);
@@ -141,7 +142,7 @@ function save() {
   saving = saveRun;
 }
 function flushSave() { if (savePending || saveRun) { save(); return saveRun || Promise.resolve(); } return Promise.resolve(); }
-addEventListener('pagehide', () => { noteLeave(); flushSave(); });
+addEventListener('pagehide', () => { sprichStop(); noteLeave(); flushSave(); });
 const undo = [];
 // Technische Zustandsänderung ohne Rückgängig-Eintrag (z. B. Zwischenspeicher)
 function quiet(fn) { fn(); save(); }
@@ -264,6 +265,7 @@ const canRec = !!(navigator.mediaDevices?.getUserMedia && window.MediaRecorder);
 let rec = null;
 let recStarting = false;
 async function startRec(target) {
+  sprichStop();
   if (rec) return stopRec();
   if (recStarting) return;
   recStarting = true; ui.rec = 'starting:' + target; renderSoft();
@@ -501,17 +503,55 @@ ${(textOf(e) || (e.points || []).join('\n')).slice(0, 3500)}
 Lass uns das systemisch durchgehen. Spiegle in ein, zwei Sätzen, was du verstehst, und stell mir eine oder zwei Rückfragen, die mir helfen, das besser zu verstehen.`;
   return [{ role: 'system', content: SYS_TALK }, { role: 'user', content: intro }, ...chatOf(e).slice(-12)];
 }
-async function talkStep(id) {
+// sag: Sätze sofort vorlesen, während der Rest noch entsteht (Gesprächsmodus)
+const talkJob = {};
+const talkStep = (id, sag) => talkJob[id] = talkRun(id, sag).finally(() => { delete talkJob[id]; });
+async function talkRun(id, sag) {
   const e = S.entries.find(x => x.id === id); if (!e) return;
+  let gesagt = 0; const vor = t => { if (!sag) return; const rest = t.slice(gesagt), [l, r] = saetze(rest); gesagt += rest.length - r.length; l.forEach(x => sag(x)); };
   ui.busy[id] = 'Denkt nach …'; ui.stream = ''; renderSoft();
   try {
     await ensureLLM();
     let msgs = talkMsgs(e);
     if (msgs[2]?.role === 'assistant' && chatOf(e).length > 12) msgs.splice(2, 1);
-    const out = await AI.complete(msgs, { max: 320, onText: t => { ui.stream = t; const s = $('#stream'); if (s) s.textContent = t || '…'; } });
+    const out = await AI.complete(msgs, { max: 320, onText: t => { ui.stream = t; const s = $('#stream'); if (s) s.textContent = t || '…'; vor(t); } });
+    if (!KEY) return; if (sag) sag(out.slice(gesagt));
     delete ui.busy[id]; ui.stream = '';
     chatOf(e).push({ role: 'assistant', content: out || '(keine Antwort)' }); renderSoft();
-  } catch (err) { delete ui.busy[id]; if (!err.offline) logErr('Dialog', err); renderSoft(); if (err.message !== 'KI nicht eingerichtet') toast('KI: ' + err.message); }
+  } catch (err) { delete ui.busy[id]; if (!err.offline) logErr('Dialog', err); renderSoft(); if (sag) throw err; if (err.message !== 'KI nicht eingerichtet') toast('KI: ' + err.message); }
+}
+// ---------------- Gesprächsmodus (nur Heimserver) ----------------
+// Freihändig: zuhören, Pause erkennen, Antwort mit der Mac-Stimme vorlesen, wieder zuhören. Text bleibt nur im Arbeitsspeicher.
+const SPRICH = { off: ['Gespräch starten', ''], starting: ['Einen Moment …', ''], listening: ['Ich höre zu', 'Sprich einfach. Nach einer Pause antworte ich.'], hearing: ['Ich höre dich', 'Tippen schickt sofort ab.'], thinking: ['Ich denke nach …', ''], speaking: ['Ich antworte', 'Tippen unterbricht mich.'] };
+let gespraech = null;
+function sprichStop() { gespraech?.stop(); gespraech = null; ui.sprich = null; }
+function sprichTap(id) {
+  if (rec) return toast('Beende zuerst die Aufnahme.');
+  if (gespraech && ui.sprich.id !== id) sprichStop();
+  if (!gespraech) {
+    ui.sprich = { id, state: 'off', error: '' };
+    gespraech = createGespraech({
+      micUrl: 'mic.js', stimme: HOMESRV.say, logErr,
+      hoere: async pcm => { const t = await HOMESRV.transcribe(pcm); return isHallucination(t) ? '' : t; },
+      antworte: (t, sag) => sprichRunde(id, t, sag),
+      onState: s => { if (ui.sprich?.id !== id) return; Object.assign(ui.sprich, s); if (KEY) renderSoft(); },
+      onLevel: l => { const el = $('#sprich'); if (el) el.style.setProperty('--laut', l.toFixed(2)); }
+    });
+  }
+  return gespraech.tippe();
+}
+/** Eine Runde. t leer = Beginn: offene Frage vorlesen oder erste stellen lassen. false beendet das Gespräch */
+async function sprichRunde(id, t, sag) {
+  const e = entryById(id); if (!e) return false;
+  if (!t) {
+    await talkJob[id]; const l = chatOf(e).at(-1);
+    if (l?.role === 'assistant') sag(l.content); else await talkStep(id, sag);
+    return true;
+  }
+  if (/^\W*(stopp?|fertig|ende|schluss|das war.?s( für heute)?|tschüss|bis später)\W*$/i.test(t)) { sag('Gut, bis später.'); return false; }
+  if (t.length < 60 && /\b(halte?|schreib)\b.*\bfest\b|erkenntnisse festhalten/i.test(t)) { sag('Ich halte das Wichtigste fest.'); await runInsight(id); sag(entryById(id)?.insight ? 'Es steht jetzt bei deinem Eintrag.' : 'Das hat gerade nicht geklappt.'); return true; }
+  chatOf(e).push({ role: 'user', content: t }); renderSoft();
+  await talkStep(id, sag); return true;
 }
 async function runInsight(id) {
   const e = entryById(id); if (!e || !chatOf(e).length) return;
@@ -699,12 +739,19 @@ function logItem(it, key) {
   ${it.t === 'task' && !it.done ? `<button class="mini" data-a="lmig" data-d="${key}" data-i="${it.id}" title="Auf morgen verschieben" aria-label="Auf morgen verschieben">›</button>` : ''}
   <button class="mini" data-a="ldel" data-d="${key}" data-i="${it.id}" title="Löschen" aria-label="Löschen">✕</button></li>`;
 }
+function sprichKnopf(e) {
+  if (!HOMESRV.HOME || !canRec) return '';
+  const s = ui.sprich?.id === e.id ? ui.sprich : { state: 'off', error: '' }, [name, tipp] = SPRICH[s.state];
+  return `<div class="sprich"><button type="button" id="sprich" class="${s.state}" data-a="sprich" data-id="${e.id}" ${s.state === 'starting' || s.state === 'thinking' ? 'disabled' : ''}>${s.state === 'off' ? ICON.mic : ''}<span role="status">${name}</span></button>
+  ${s.error || tipp ? `<p class="small ${s.error ? 'note' : 'muted'}">${esc(s.error || tipp)}</p>` : ''}${s.state === 'off' ? '' : '<button type="button" class="ghost" data-a="sprichx">Gespräch beenden</button>'}</div>`;
+}
 function talkPanel(e) {
   const busy = ui.busy[e.id];
   return `<div class="talk"><p class="muted small">Systemischer Dialog · läuft lokal, wird nicht gespeichert (nur die Erkenntnisse, wenn du sie festhältst)</p>
   <ol class="msgs">${chatOf(e).map(m => `<li class="${m.role}">${esc(m.content)}</li>`).join('')}${busy === 'Denkt nach …' ? `<li class="assistant" id="stream">${esc(ui.stream || '…')}</li>` : ''}</ol>
+  ${sprichKnopf(e)}
   <form data-f="talk" data-id="${e.id}" class="write"><textarea id="talkin" rows="3" placeholder="Deine Antwort …"></textarea>
-  <div class="row">${canRec ? `<button type="button" class="btn ${ui.rec === 'talk:' + e.id ? 'warn' : 'hi'}" data-a="trec" data-id="${e.id}">${ui.rec === 'talk:' + e.id ? '■ Fertig' : 'Antwort sprechen'}</button>` : ''}<span class="grow"></span>
+  <div class="row">${canRec && !HOMESRV.HOME ? `<button type="button" class="btn ${ui.rec === 'talk:' + e.id ? 'warn' : 'hi'}" data-a="trec" data-id="${e.id}">${ui.rec === 'talk:' + e.id ? '■ Fertig' : 'Antwort sprechen'}</button>` : ''}<span class="grow"></span>
   ${chatOf(e).length > 1 ? `<button type="button" class="ghost" data-a="ins" data-id="${e.id}" ${busy ? 'disabled' : ''}>Erkenntnisse festhalten</button>` : ''}
   <button class="btn" ${busy ? 'disabled' : ''}>Senden</button></div></form></div>`;
 }
@@ -950,6 +997,7 @@ async function doBio() {
   catch (e) { KEY = null; S = null; lockBusy = false; lockErr = e?.name === 'NotAllowedError' ? '' : (e.message || 'Anmeldung fehlgeschlagen.'); renderLock(); }
 }
 function lock() {
+  sprichStop();
   feedback?.show(false);
   stopRec(); if (player) { player.a.pause(); player = null; }
   try { speechSynthesis.cancel(); } catch {}
@@ -1011,10 +1059,12 @@ document.addEventListener('click', async ev => {
     case 'play': play(D.id); break;
     case 'stt': if (!S.set.ai) toast('Schalte die lokale KI in den Einstellungen ein.'); else runSTT(D.id, null, {}); break;
     case 'sum': runSum(D.id); break;
-    case 'talk': if (ui.talk === D.id) { ui.talk = null; delete memChat[D.id]; if (!ui.busy[D.id]) { clearTmp(D.id); pipe(D.id, { done: true }); } render(); } else { ui.talk = D.id; render(); const e = E(D.id); if (e && !chatOf(e).length) talkStep(D.id); } break;
+    case 'sprich': sprichTap(D.id); break;
+    case 'sprichx': sprichStop(); render(); break;
+    case 'talk': sprichStop(); if (ui.talk === D.id) { ui.talk = null; delete memChat[D.id]; if (!ui.busy[D.id]) { clearTmp(D.id); pipe(D.id, { done: true }); } render(); } else { ui.talk = D.id; render(); const e = E(D.id); if (e && !chatOf(e).length) talkStep(D.id); } break;
     case 'ins': runInsight(D.id); break;
     case 'speak': { const e = E(D.id); if (e?.sum) speak('Zusammenfassung. ' + e.sum); break; }
-    case 'edel': mut(() => { S.entries = S.entries.filter(x => x.id !== D.id); }); delete memChat[D.id]; idb.del('audio', D.id).catch(() => {}); toast('Eintrag gelöscht — Aufgaben bleiben'); break;
+    case 'edel': if (ui.sprich?.id === D.id) sprichStop(); mut(() => { S.entries = S.entries.filter(x => x.id !== D.id); }); delete memChat[D.id]; idb.del('audio', D.id).catch(() => {}); toast('Eintrag gelöscht — Aufgaben bleiben'); break;
     case 't2g': { const e = E(D.id), t = e?.[D.k || 'tasks']?.[+D.i]; if (t) { mut(() => S.goals.push({ id: uid(), scope: 'w', period: curPeriod('w', 0), text: t, status: 'open' })); toast('Als Wochenziel gespeichert'); } break; }
     case 't2l': { const e = E(D.id), t = e?.[D.k || 'tasks']?.[+D.i]; if (t) { mut(() => { const k = ymd(today()); const L = S.log[k] || (S.log[k] = { items: [], mood: 0 }); L.items.push({ id: uid(), t: 'task', text: t, done: false }); }); toast('Im Daily Log von heute'); } break; }
     case 'tcal': ui.tcal = ui.tcal === D.c ? null : D.c; render(); break;
@@ -1256,6 +1306,7 @@ AI.on(() => {
 // Automatisch sperren, wenn die App länger im Hintergrund war
 let hiddenAt = 0;
 document.addEventListener('visibilitychange', () => {
+  if (document.hidden && gespraech) gespraech.stop('Pause. Tippe, wenn es weitergehen soll.'); // Mikrofon nie im Hintergrund
   if (document.hidden) { hiddenAt = Date.now(); noteLeave(); flushSave(); if (rec) stopRec(); }
   else {
     setTimeout(retryMac, 500);
