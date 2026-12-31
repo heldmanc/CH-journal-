@@ -108,14 +108,19 @@ function cleanTodo(t) {
   if (t.length > 120) t = t.slice(0, 117).replace(/\s+\S*$/, '') + ' …';
   return t && t[0].toUpperCase() + t.slice(1);
 }
+// Nur ein Tätigkeitswort: „essen“ aus „Bananen, essen“
+const VERB_RE = new RegExp('^(?:' + ACTION + ')[\\s.,;:!?]*$', 'iu');
 function clauses(sentence) {
-  const parts = sentence.split(SPLIT_RE).filter(Boolean), out = [];
+  const teile = sentence.split(new RegExp('(' + SPLIT_RE.source + ')', 'iu')), parts = [], out = [];
+  for (let i = 0; i < teile.length; i += 2) if (teile[i]) parts.push({ p: teile[i], sep: parts.length ? teile[i - 1] : '' });
+  const verb = p => p.toLowerCase().replace(/[^\p{L}]+$/u, '');
   let carry = '';
-  for (const p of parts) {
-    const cur = carry ? carry + ' und ' + p : p;
-    if (isAction(p) || p === parts[parts.length - 1]) { out.push(cur); carry = ''; } else carry = cur;
-  }
-  if (carry) out.push(carry);
+  parts.forEach(({ p, sep }, i) => {
+    // Die Spracherkennung macht aus einer Sprechpause ein Komma oder „und“. Großgeschrieben ist es nur dann ein Tätigkeitswort, wenn es mehrmals vorkommt („Kino und Essen“ bleibt).
+    const nurVerb = carry && VERB_RE.test(p) && (/^\p{Ll}/u.test(p) || parts.filter(x => verb(x.p) === verb(p)).length > 1);
+    const cur = !carry ? p : nurVerb ? carry + ' ' + p[0].toLowerCase() + p.slice(1) : carry + (/\p{L}/u.test(sep) ? ' ' + sep.replace(/^[\s,;]+|\s+$/g, '') + ' ' : ', ') + p;
+    if (isAction(p) || i === parts.length - 1) { out.push(cur); carry = ''; } else carry = cur;
+  });
   return out;
 }
 const norm = t => String(t).toLowerCase().replace(/[äöüß]/g, c => ({ ä: 'ae', ö: 'oe', ü: 'ue', ß: 'ss' }[c]));
@@ -164,7 +169,7 @@ function isSilent(pcm) {
 
 // ---- Version & Fehlerbericht ----
 // Muss zum Cache-Namen in sw.js passen (Unit-Test prüft das)
-const VERSION = 'v16';
+const VERSION = 'v17';
 /** Link zu einem vorausgefüllten GitHub-Issue. Es wird erst gesendet, wenn man auf GitHub selbst auf „Submit“ tippt. */
 function issueUrl(repo, title, body) {
   const b = String(body).length > 6000 ? String(body).slice(0, 6000) + '\n…(gekürzt)' : String(body);

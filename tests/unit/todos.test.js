@@ -59,3 +59,15 @@ describe('extractTodos: Aufgaben ohne „ich muss“ (Stichpunkt-Stil)', () => {
   ];
   for (const txt of none) test(`keine Aufgabe: ${txt}`, () => assert.deepEqual(extractTodos(txt), []));
 });
+
+// Die Spracherkennung setzt bei kurzen Pausen Kommas. Daraus darf die App kein „und“ machen.
+test('Kommas aus Sprechpausen zerreißen kein Vorhaben und werden kein „und“', () => {
+  for (const t of ['Bananen essen und Apfel essen', 'Bananen, essen und Apfel, essen.', 'Bananen und essen und Apfel und essen', 'Bananen, Essen, Apfel, Essen.', 'Bananen und Essen, Apfel und Essen.']) assert.deepEqual(extractTodos(t), ['Bananen essen', 'Apfel essen'], t);
+  assert.deepEqual(extractTodos('Ich muss Milch, kaufen'), ['Milch kaufen']);
+});
+test('Aufzählungen bleiben, wie sie gesagt wurden', () => {
+  assert.deepEqual(extractTodos('Ich muss Bananen, Äpfel und Milch kaufen'), ['Bananen, Äpfel und Milch kaufen']);
+  assert.deepEqual(extractTodos('Ich will Kino und Essen planen'), ['Kino und Essen planen']);
+  assert.deepEqual(extractTodos('Ich muss Milch und frisches Brot kaufen'), ['Milch und frisches Brot kaufen']);
+  assert.deepEqual(extractTodos('Morgen Mama anrufen, Brot kaufen und Müll rausbringen'), ['Morgen Mama anrufen', 'Brot kaufen', 'Müll rausbringen']);
+});
