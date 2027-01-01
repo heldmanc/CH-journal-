@@ -104,6 +104,12 @@ test('Feedback-Blase: verdeckt die Navigation nicht, schickt keine Einträge mit
   expect(got[0]).toMatchObject({ app: 'journal', kind: 'idee', text: 'Dunkler Modus wäre schön' }); expect(JSON.stringify(got)).not.toContain('GEHEIMNIS');
   await expect(page.getByRole('dialog', { name: 'Was möchtest du melden?' })).toBeHidden(); await page.locator('[data-a=tab][data-t=set]').first().click(); await page.locator('[data-a=lock]').first().click(); await expect(bubble).toBeHidden();
 });
+test('Feedback-Blase: leere Aufnahme ergibt einen verständlichen Hinweis statt einer Browser-Meldung', async ({ page, mac }) => {
+  await page.addInitScript(() => { window.MediaRecorder = class { state = 'inactive'; mimeType = 'audio/webm'; start() { this.state = 'recording'; } stop() { this.state = 'inactive'; this.ondataavailable({ data: new Blob([]) }); this.onstop(); } }; });
+  await start(page); await page.getByRole('button', { name: 'Feedback geben' }).click(); const d = page.getByRole('dialog', { name: 'Was möchtest du melden?' });
+  await d.getByRole('button', { name: 'Tippen und sprechen' }).click(); await d.getByRole('button', { name: 'Fertig gesprochen' }).click();
+  await expect(d.getByRole('status')).toHaveText('Ich habe nichts gehört. Versuch es noch einmal.'); await expect(d.getByRole('button', { name: 'Tippen und sprechen' })).toBeEnabled(); expect(mac.listened).toEqual([]);
+});
 
 // ---- Gesprächsmodus ----
 const oeffne = async (page, mac) => { await start(page); await record(page); await done(page); mac.heard = []; mac.reply = b => b.length > 2 ? 'Verstehe. Wer merkt das als Erstes?' : 'Das klingt voll. Was war davor?'; await page.click('[data-a=talk]'); await expect(page.locator('.msgs .assistant')).toHaveCount(1); };
