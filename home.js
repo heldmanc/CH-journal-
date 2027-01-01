@@ -7,8 +7,8 @@ const fail = (msg, offline = false) => Object.assign(new Error(msg), { offline }
 const AWAY = 'Der Mac ist gerade nicht erreichbar.';
 
 async function call(path, opt = {}, ms = 180000) {
-  let r;
-  try { r = await fetch(path, { ...opt, signal: AbortSignal.timeout(ms) }); } catch { throw fail(AWAY, true); }
+  let r; const zeit = AbortSignal.timeout(ms);
+  try { r = await fetch(path, { ...opt, signal: opt.signal && AbortSignal.any ? AbortSignal.any([opt.signal, zeit]) : zeit }); } catch { throw fail(AWAY, true); }
   if (r.ok) return r;
   const msg = await r.json().then(b => b.error, () => '');
   if (r.status === 401) throw fail('Dieses Gerät ist nicht gekoppelt. Öffne die Startseite des Heimservers und gib den Code ein.', true);
@@ -21,8 +21,10 @@ export async function ready() { try { const s = await (await call('/api/status',
 
 /** 16 kHz Mono Float32 → 16-Bit, halb so groß */
 export function toInt16(pcm) { const o = new Int16Array(pcm.length); for (let i = 0; i < pcm.length; i++) o[i] = Math.max(-1, Math.min(1, pcm[i])) * 32767; return o; }
-export async function transcribe(pcm) {
-  const r = await call('/api/ai/listen', { method: 'POST', headers: { 'content-type': 'application/octet-stream' }, body: pcm instanceof Int16Array ? pcm : toInt16(pcm) }, 600000);
+/** Die Aufnahme beginnt: Der Mac lädt das Modell schon, während gesprochen wird. Klappt es nicht, lädt er es beim ersten Stück */
+export function prepare() { call('/api/ai/listen/start', { method: 'POST' }, 20000).catch(() => {}); }
+export async function transcribe(pcm, { signal, ms = 600000 } = {}) {
+  const r = await call('/api/ai/listen', { signal, method: 'POST', headers: { 'content-type': 'application/octet-stream' }, body: pcm instanceof Int16Array ? pcm : toInt16(pcm) }, ms);
   return (await r.json()).text || '';
 }
 export async function complete(messages, { onText, max, temp, clean }) {

@@ -13,6 +13,8 @@ const test = base.extend({
       const p = new URL(r.request().url()).pathname;
       if (!m.up) return r.abort();
       if (p === '/api/status') return r.fulfill({ json: { ai: { ok: true }, voice: { ok: true } } });
+      if (p === '/api/ai/listen/start') { m.starts = (m.starts || 0) + 1; return r.fulfill({ json: { ok: true } }); }
+      if (p === '/api/ai/listen' && m.weg) { m.weg--; return r.abort(); }
       if (p === '/api/ai/listen') { m.listened.push(r.request().postDataBuffer().length); return m.listenStatus === 200 ? r.fulfill({ json: { text: m.heard ? m.heard.shift() || '' : m.text } }) : r.fulfill({ status: m.listenStatus, json: { error: 'Testfehler' } }); }
       if (p === '/api/ai/say') { m.said.push(r.request().postDataJSON().text); return m.noVoice ? r.fulfill({ status: 503, json: { error: 'x' } }) : r.fulfill({ contentType: 'audio/wav', body: ton(m.lang || 0.2) }); }
       if (p === '/api/ai/chat' && m.reply) { const b = r.request().postDataJSON().messages; m.asked.push(b); const t = m.reply(b); return r.fulfill({ contentType: 'application/x-ndjson', body: t.match(/[\s\S]{1,9}/g).map(c => JSON.stringify({ message: { content: c } })).join('\n') + '\n{"done":true}\n' }); }
@@ -109,6 +111,54 @@ test('Feedback-Blase: leere Aufnahme ergibt einen verständlichen Hinweis statt 
   await start(page); await page.getByRole('button', { name: 'Feedback geben' }).click(); const d = page.getByRole('dialog', { name: 'Was möchtest du melden?' });
   await d.getByRole('button', { name: 'Tippen und sprechen' }).click(); await d.getByRole('button', { name: 'Fertig gesprochen' }).click();
   await expect(d.getByRole('status')).toHaveText('Ich habe nichts gehört. Versuch es noch einmal.'); await expect(d.getByRole('button', { name: 'Tippen und sprechen' })).toBeEnabled(); expect(mac.listened).toEqual([]);
+});
+
+// ---- Text läuft beim Sprechen mit (home-server #407). Das Test-Mikrofon spricht 1,5 s und schweigt 3,5 s, geteilt wird ab 6 s ----
+const nimmAuf = async page => { await page.click('.mic'); await expect(page.locator('#rect')).toContainText('Aufnahme läuft'); };
+test('Der Text erscheint schon beim Sprechen, nach dem Stopp fehlt nur das letzte Stück', async ({ page, mac }) => {
+  await page.setViewportSize({ width: 360, height: 740 }); await start(page);
+  mac.heard = ['Heute war viel los.', 'Samstag um 15 Uhr will ich Papa anrufen.'];
+  await nimmAuf(page); expect(mac.starts, 'Der Mac lädt das Modell beim Start der Aufnahme').toBe(1);
+  await expect(page.locator('#mit')).toHaveText('Heute war viel los.', { timeout: 12000 });
+  await expect(page.locator('#rect')).toContainText('Aufnahme läuft'); expect(mac.listened).toHaveLength(1);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+  expect(JSON.stringify(await state(page)), 'Nur im Speicher, nicht im Zustand').not.toContain('viel los');
+  await page.waitForTimeout(4500); mac.chat = 'down'; await page.click('.mic');
+  await expect.poll(async () => (await state(page)).entries[0]?.tmp).toBe('Heute war viel los. Samstag um 15 Uhr will ich Papa anrufen.');
+  expect(mac.listened).toHaveLength(2); expect(mac.listened[1], 'Nur der Rest, nicht die ganze Aufnahme').toBeLessThan(mac.listened[0]);
+  await expect(page.locator('#mit')).toHaveCount(0);
+  mac.chat = 'ok'; await page.evaluate(() => window.__t.retryMac()); await done(page);
+  expect(JSON.stringify(await state(page))).not.toContain('viel los'); await expect(page.locator('main')).not.toContainText('viel los'); expect(mac.reports).toEqual([]);
+});
+test('Verbindung bricht beim Sprechen ab: Das Stück kommt beim nächsten Versuch, nichts fehlt', async ({ page, mac }) => {
+  await start(page); mac.heard = ['Heute war viel los.', 'Samstag um 15 Uhr will ich Papa anrufen.']; mac.weg = 1;
+  await nimmAuf(page); await expect.poll(() => mac.weg, { timeout: 12000 }).toBe(0); await page.waitForTimeout(4500);
+  await expect(page.locator('#rect')).toContainText('Aufnahme läuft'); await page.click('.mic'); await done(page);
+  expect(mac.listened).toHaveLength(2); expect(mac.listened[0], 'Das erste Stück geht vollständig noch einmal raus').toBeGreaterThan(6 * 32000 * 0.9);
+  await expect(page.locator('ul.todo').first()).toContainText('Papa anrufen'); expect(mac.reports).toEqual([]);
+});
+test('Verbindung bleibt weg: Nach dem Stopp wartet die ganze Aufnahme und wird später am Stück erkannt', async ({ page, mac }) => {
+  await start(page); await nimmAuf(page); await expect(page.locator('#mit')).toHaveText(TEXT, { timeout: 12000 }); mac.up = false; await page.waitForTimeout(3500); await page.click('.mic');
+  await expect(page.locator('.mini-e .note')).toContainText('folgt automatisch'); const n = mac.listened.length;
+  mac.up = true; await page.evaluate(() => window.__t.retryMac()); await done(page);
+  expect(mac.listened).toHaveLength(n + 1); expect(mac.listened.at(-1), 'ganze Aufnahme').toBeGreaterThan(mac.listened[0]); expect(mac.reports).toEqual([]);
+});
+test('Sperren, während das letzte Stück erkannt wird: kein Text bleibt im Speicher, die Aufnahme bleibt erhalten', async ({ page, mac }) => {
+  await start(page); let los, offen = new Promise(r => { los = r; }), da = false;
+  await page.route('**/api/ai/listen', async r => { da = true; await offen; await r.fulfill({ json: { text: TEXT } }).catch(() => {}); });
+  await record(page); await expect.poll(() => da).toBe(true);
+  await page.locator('[data-a=tab][data-t=set]').first().click(); await page.locator('[data-a=lock]').first().click(); await expect(page.locator('#p1, [type=password]').first()).toBeVisible();
+  los(); await page.waitForTimeout(500); expect(await page.evaluate(() => JSON.stringify(window.__t.ui))).not.toContain('viel los'); expect(mac.reports).toEqual([]);
+  await page.locator('[type=password]').first().fill('geheim1234'); await page.keyboard.press('Enter'); await expect(page.locator('.hero2')).toBeVisible();
+  const e = (await state(page)).entries[0]; expect(e.audio).toBe(true); expect(e.tmp).toBeUndefined();
+});
+test('Erfundener Satz in einer Pause: Das Gesagte gilt trotzdem, ohne zweite Erkennung', async ({ page, mac }) => {
+  await start(page); mac.heard = ['Samstag um 15 Uhr will ich Papa anrufen. Untertitel der Amara.org-Community'];
+  await record(page); await done(page); expect(mac.listened).toHaveLength(1); await expect(page.locator('ul.todo').first()).toContainText('Papa anrufen');
+});
+test('Mitschreiben geht auf dem Gerät nicht: Die Aufnahme klappt trotzdem', async ({ page, mac }) => {
+  await page.addInitScript(() => { AudioWorklet.prototype.addModule = async () => { throw new Error('geht nicht'); }; });
+  await start(page); await record(page); await done(page); expect(mac.listened).toHaveLength(1); expect(mac.reports).toEqual([]);
 });
 
 // ---- Gesprächsmodus ----

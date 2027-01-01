@@ -15,6 +15,7 @@ These rules apply to **every** change, by humans or by Claude.
 | `home.js` | Journal auf dem Heimserver (Pfad `/journal/`): Mac erkennt und fasst zusammen (`/api/ai/listen`, `/api/ai/chat`), meldet Fehler (`/api/report`). Test-Schalter `localStorage['bujo.mockHome']='1'` |
 | `feedback-client.js` | Feedback-Blase, Kopie aus DEV-box `bausteine/feedback` (dort ändern). Nur in `HOME`; schickt gesprochenen/geschriebenen Text und `diagText()` an den Mac, der daraus ein Ticket im privaten Repo macht. Nie Einträge mitschicken |
 | `sprechen.js`, `mic.js` | Gesprächsmodus (nur `HOME`), Kopie aus DEV-box `bausteine/gespraech` (dort ändern): zuhören, Pause erkennen, Antwort mit der Mac-Stimme (`/api/ai/say`) vorlesen. Ablauf im Journal: `sprichRunde` in `app.js`. Mikrofon nie im Hintergrund, Text nur in `memChat` |
+| `mitschreiben.js`, `sprache-teile.js` | Der Text läuft beim Sprechen mit (nur `HOME`, home-server #407). `mitschreiben.js` hört neben dem MediaRecorder auf dasselbe Mikrofon, `sprache-teile.js` teilt an Sprechpausen und fügt zusammen (Kopie aus home-server `heimserver/public/sprache-teile.js`, dort ändern, nur der Pfad zu `sprechen.js` ist anders). Die Aufnahme bleibt die Absicherung: Fehlt Ton oder ein Stück, erkennt `runSTT` sie am Stück oder wartet auf den Mac. Der Text steht nur im Speicher (`rec.text`, `ui.live`) |
 | `sw.js` | Offline cache. Never reloads the page by itself |
 | `tests/unit/` | `node:test` unit tests for `lib.js` |
 | `tests/e2e/` | Playwright end-to-end tests, one spec per area, run on Android (Pixel 7) and desktop Chrome |
