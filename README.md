@@ -63,4 +63,4 @@ Einstellungen → Diagnose → „Fehlerbericht an Claude senden“ öffnet ein 
 (nur Technik und Fehlermeldungen, keine Einträge). Nach einem Fehler fragt die App einmal von selbst nach.
 
 ## Auf dem Heimserver
-Unter `/journal/` auf dem eigenen Mac übernimmt der Mac Spracherkennung und Zusammenfassung. Das Handy lädt keine Modelle. Ist der Mac nicht erreichbar, bleibt die Aufnahme verschlüsselt auf dem Handy und wird später automatisch ausgewertet. Fehler werden als technischer Bericht automatisch gemeldet.
+Unter `/journal/` auf dem eigenen Mac übernimmt der Mac Spracherkennung und Zusammenfassung. Das Handy lädt keine Modelle. Der Text läuft schon beim Sprechen mit, nach dem Stopp fehlt nur noch das letzte Stück. Ist der Mac nicht erreichbar, bleibt die Aufnahme verschlüsselt auf dem Handy und wird später automatisch ausgewertet. Fehler werden als technischer Bericht automatisch gemeldet.

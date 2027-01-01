@@ -160,6 +160,8 @@ function isHallucination(text) {
   if (!/\p{L}{2,}/u.test(t)) return true;
   return HALLU.some(re => re.test(t));
 }
+/** Steht in einem mitgeschriebenen Text etwas wirklich Gesagtes? Ein erfundener Satz in einer Pause verwirft nicht den Rest */
+const hatSprache = text => !isHallucination(text) || (String(text || '').match(/\S[\s\S]*?(?:[.!?](?=\s|$)|$)/g) || []).some(s => !isHallucination(s) && (s.match(/\p{L}{2,}/gu) || []).length >= 3);   // „BR 2018“ hinter „Untertitelung.“ ist keine Sprache
 /** true, wenn die Aufnahme (16 kHz, -1..1) praktisch still ist. */
 function isSilent(pcm) {
   if (!pcm?.length) return true;
@@ -169,7 +171,7 @@ function isSilent(pcm) {
 
 // ---- Version & Fehlerbericht ----
 // Muss zum Cache-Namen in sw.js passen (Unit-Test prüft das)
-const VERSION = 'v17';
+const VERSION = 'v19';
 /** Link zu einem vorausgefüllten GitHub-Issue. Es wird erst gesendet, wenn man auf GitHub selbst auf „Submit“ tippt. */
 function issueUrl(repo, title, body) {
   const b = String(body).length > 6000 ? String(body).slice(0, 6000) + '\n…(gekürzt)' : String(body);
@@ -187,4 +189,4 @@ function errText(err) {
   return Object.prototype.toString.call(err) === '[object Object]' ? 'Fehler ohne Beschreibung' : String(err);
 }
 
-export { errText, VERSION, issueUrl, isHallucination, isSilent, extractTodos, sameTodo, esc, pad, ymd, pd, addD, today, monday, isoW, mKey, dim, uid, MON, DOW, fD, hm, mmss, curPeriod, shiftP, pLabel, pShort, pEnd, SNAME, SNEXT, icsEsc, ics, fileSafe, WD, MN, NUMW, parseWhen, whenLabel, BYDAY };
+export { errText, VERSION, issueUrl, isHallucination, hatSprache, isSilent, extractTodos, sameTodo, esc, pad, ymd, pd, addD, today, monday, isoW, mKey, dim, uid, MON, DOW, fD, hm, mmss, curPeriod, shiftP, pLabel, pShort, pEnd, SNAME, SNEXT, icsEsc, ics, fileSafe, WD, MN, NUMW, parseWhen, whenLabel, BYDAY };
