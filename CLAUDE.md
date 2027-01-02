@@ -1,4 +1,6 @@
-# Bullet Journal — engineering rules
+# Retreat – engineering rules
+
+The app is called „Retreat“ (until 2026-12-31 „Bullet Journal“ / „Journal“). Only the visible name changed: repo, path `/journal/`, storage keys, passkey names and the backup format keep the old identifiers.
 
 Private, encrypted, offline-first PWA (vanilla JS, no build step) hosted on GitHub Pages.
 These rules apply to **every** change, by humans or by Claude.

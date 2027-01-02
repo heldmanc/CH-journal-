@@ -1,6 +1,6 @@
-# Bullet Journal – privat, mit lokaler KI
+# Retreat – Tagebuch, privat, mit lokaler KI
 
-Ein Bullet Journal für dein Handy: Sprachnotizen, Daily Log, Wochen-, Monats- und Jahresziele,
+Retreat (früher „Bullet Journal“) ist ein Bullet Journal für dein Handy: Sprachnotizen, Daily Log, Wochen-, Monats- und Jahresziele,
 Routinen-Tracker und Challenges. Alles bleibt verschlüsselt auf deinem Gerät.
 
 ## Was die App kann

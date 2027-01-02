@@ -169,7 +169,7 @@ function isSilent(pcm) {
 
 // ---- Version & Fehlerbericht ----
 // Muss zum Cache-Namen in sw.js passen (Unit-Test prüft das)
-const VERSION = 'v17';
+const VERSION = 'v18';
 /** Link zu einem vorausgefüllten GitHub-Issue. Es wird erst gesendet, wenn man auf GitHub selbst auf „Submit“ tippt. */
 function issueUrl(repo, title, body) {
   const b = String(body).length > 6000 ? String(body).slice(0, 6000) + '\n…(gekürzt)' : String(body);

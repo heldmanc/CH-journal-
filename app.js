@@ -606,7 +606,7 @@ function shell() {
   const tabs = TABS.map(([k, l, i]) => `<button data-a="tab" data-t="${k}" ${ui.tab === k ? 'aria-current="page"' : ''}>${ICON[i]}<span>${l}</span></button>`).join('');
   if (ui.tab === 'setup') return `<main class="wrap narrow">${vSetup()}</main>`;
   const view = { heute: vHeute, buch: vBuch, plan: vPlan, set: vSet }[ui.tab]();
-  return `<header class="top"><div class="wrap"><span class="brand">Bullet Journal</span><nav class="tabs" aria-label="Bereiche">${tabs}</nav>
+  return `<header class="top"><div class="wrap"><span class="brand">Retreat</span><nav class="tabs" aria-label="Bereiche">${tabs}</nav>
   <span class="st" id="st" aria-live="polite">${aiMini()}</span>
   <button class="icon" data-a="undo" title="Rückgängig" aria-label="Rückgängig" ${undo.length ? '' : 'disabled'}><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M9 14L4 9l5-5"/><path d="M4 9h10a6 6 0 0 1 0 12h-3"/></svg></button>
   <button class="icon" data-a="tab" data-t="set" title="Einstellungen" aria-label="Einstellungen" ${ui.tab === 'set' ? 'aria-current="page"' : ''}>${ICON.gear}</button></div></header>
@@ -922,7 +922,7 @@ function renderLock() {
   const typed = {}; for (const el of app.querySelectorAll('.lockcard input[id]')) if (el.type !== 'file' && el.type !== 'checkbox') typed[el.id] = el.value;
   const focus = document.activeElement?.id;
   app.innerHTML = `<div class="lock"><div class="lockcard">
-  <h1>Bullet Journal</h1>
+  <h1>Retreat</h1>
   ${t === 'create' ? `<p>Dein privates Tagebuch. Leg einen Benutzer an — mit dem Passwort wird alles auf diesem Gerät verschlüsselt.</p>
     <form data-f="create" method="post" action="#" autocomplete="on"><div><label for="un">Benutzername</label><input type="text" id="un" name="username" autocomplete="username" autocapitalize="none" spellcheck="false" required value="${esc(lockUser)}"></div>
     <div><label for="p1">Passwort (mind. 8 Zeichen)</label><input type="password" id="p1" name="password" autocomplete="new-password" required></div>
@@ -1104,7 +1104,7 @@ document.addEventListener('click', async ev => {
     case 'rdel': mut(() => { S.routines = S.routines.filter(x => x.id !== D.id); delete S.checks[D.id]; ui.rtedit = null; }); toast('Routine gelöscht — Rückgängig oben möglich'); break;
     case 'rtq': mut(() => S.routines.push({ id: uid(), name: D.v, target: 7 })); break;
     case 'rcal': { const r = S.routines.find(x => x.id === D.id); if (!r) break; const tm = $('#rte-h')?.value || r.time || '08:00'; const [h, m] = tm.split(':').map(Number); const st = today(); st.setHours(h, m);
-      download(`Routine ${fileSafe(r.name)}.ics`, ics({ title: r.name, desc: 'Routine aus deinem Bullet Journal', start: st, mins: 15, rrule: r.target === 7 ? 'FREQ=DAILY' : `FREQ=WEEKLY;BYDAY=${BYDAY[r.target]}` }), 'text/calendar'); toast('Termin-Datei geladen — öffne sie, um sie in deinen Kalender zu übernehmen.'); break; }
+      download(`Routine ${fileSafe(r.name)}.ics`, ics({ title: r.name, desc: 'Routine aus Retreat', start: st, mins: 15, rrule: r.target === 7 ? 'FREQ=DAILY' : `FREQ=WEEKLY;BYDAY=${BYDAY[r.target]}` }), 'text/calendar'); toast('Termin-Datei geladen — öffne sie, um sie in deinen Kalender zu übernehmen.'); break; }
     case 'cdel': mut(() => { S.challenges = S.challenges.filter(x => x.id !== D.id); }); toast('Challenge gelöscht — Rückgängig oben möglich'); break;
     case 'ccal': { const c = S.challenges.find(x => x.id === D.id); if (!c) break; const st = pd(c.start); st.setHours(8, 0);
       download(`Challenge ${fileSafe(c.name)}.ics`, ics({ title: c.name, desc: `Challenge: ${c.days} Tage`, start: st, mins: 15, rrule: `FREQ=DAILY;COUNT=${c.days}` }), 'text/calendar'); toast('Termin-Datei geladen.'); break; }
@@ -1205,7 +1205,7 @@ document.addEventListener('submit', async ev => {
     const g = S.goals.find(x => x.id === f.dataset.id); if (!g) return;
     const d = v('gc-d'), tm = v('gc-t') || '18:00'; if (!d) return;
     const st = pd(d); const [h, m] = tm.split(':').map(Number); st.setHours(h, m);
-    download(`Ziel ${fileSafe(g.text)}.ics`, ics({ title: `Ziel-Check: ${g.text}`, desc: `${SNAME[g.scope].slice(0, -1)} (${pLabel(g.scope, g.period)}) aus deinem Bullet Journal. Erreicht?`, start: st, mins: 15, alarm: 0 }), 'text/calendar');
+    download(`Ziel ${fileSafe(g.text)}.ics`, ics({ title: `Ziel-Check: ${g.text}`, desc: `${SNAME[g.scope].slice(0, -1)} (${pLabel(g.scope, g.period)}) aus Retreat. Erreicht?`, start: st, mins: 15, alarm: 0 }), 'text/calendar');
     ui.cal = null; render(); toast('Termin-Datei geladen — öffne sie, um sie in deinen Kalender zu übernehmen.');
   } else if (k === 'rt') {
     const n = v('rt-n'); if (!n) return;
@@ -1219,7 +1219,7 @@ document.addEventListener('submit', async ev => {
   } else if (k === 'tcal') {
     const d = v('tc-d'), tm = v('tc-t') || '09:00', title = v('tc-n'); if (!d || !title) return;
     const st = pd(d); const [h, mi] = tm.split(':').map(Number); st.setHours(h, mi);
-    download(`${fileSafe(title)}.ics`, ics({ title, desc: 'Aus deinem Bullet Journal', start: st, mins: 30, alarm: +val('tc-a') }), 'text/calendar');
+    download(`${fileSafe(title)}.ics`, ics({ title, desc: 'Aus Retreat', start: st, mins: 30, alarm: +val('tc-a') }), 'text/calendar');
     ui.tcal = null; render(); toast('Öffne die Termin-Datei, dann übernimmt dein Kalender den Termin.');
   } else if (k === 'dict') {
     const id = f.dataset.id, t = v('dict-txt'); if (!t || !entryById(id)) return;
@@ -1234,7 +1234,7 @@ document.addEventListener('submit', async ev => {
   } else if (k === 'tcal2') {
     const t = S.todos.find(x => x.id === f.dataset.id); const d = v('tc2-d'), tm = v('tc2-t') || '09:00', title = v('tc2-n'); if (!t || !d || !title) return;
     const st = pd(d); const [h, mi] = tm.split(':').map(Number); st.setHours(h, mi);
-    download(`${fileSafe(title)}.ics`, ics({ title, desc: 'Aus deinem Bullet Journal', start: st, mins: 30, alarm: +val('tc2-a') }), 'text/calendar');
+    download(`${fileSafe(title)}.ics`, ics({ title, desc: 'Aus Retreat', start: st, mins: 30, alarm: +val('tc2-a') }), 'text/calendar');
     ui.tcal = null; mut(() => { t.cal = 'yes'; t.text = title; t.at = st.getTime(); t.hasTime = true; });
     toast('Öffne die Termin-Datei, dann übernimmt dein Kalender den Termin.');
   } else if (k === 'bioon') {
