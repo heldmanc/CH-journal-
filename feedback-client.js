@@ -17,10 +17,11 @@ textarea{width:100%;min-height:110px;margin-top:12px;padding:12px;border:1px sol
 p{margin:10px 0 0;color:var(--soft);font-size:14.5px}p.m{color:var(--ink);font-size:16px}`;
   const ICON = '<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" aria-hidden="true"><path d="M4 5h16v11H10l-5 4v-4H4z"/><path d="M8 9h8M8 12h5" stroke-linecap="round"/></svg>';
 
+  const NICHTS = 'Ich habe nichts gehört. Versuch es noch einmal.';
   /** Aufnahme → 16 kHz, mono, 16 Bit: das Format, das der Mac versteht */
   async function toPcm(blob) {
     const Ctx = root.AudioContext || root.webkitAudioContext, c = new Ctx();
-    let a; try { a = await c.decodeAudioData(await blob.arrayBuffer()); } finally { c.close(); }
+    let a; try { a = await c.decodeAudioData(await blob.arrayBuffer()); } catch (e) { throw new Error(NICHTS); /* zu kurz: leer oder nicht lesbar */ } finally { c.close(); }
     const o = new OfflineAudioContext(1, Math.max(1, Math.ceil(a.duration * 16000)), 16000), s = o.createBufferSource(); s.buffer = a; s.connect(o.destination); s.start();
     const f = (await o.startRendering()).getChannelData(0), out = new Int16Array(f.length);
     for (let i = 0; i < f.length; i++) out[i] = Math.max(-1, Math.min(1, f[i])) * 32767;
@@ -59,7 +60,7 @@ p{margin:10px 0 0;color:var(--soft);font-size:14.5px}p.m{color:var(--ink);font-s
       r.onstop = async () => {
         clearTimeout(stop); stream.getTracks().forEach(t => t.stop()); rec = null; if (r.drop) return paint();
         busy = true; paint(); say('Dein Mac schreibt mit …');
-        try { const t = (await post(listen, await toPcm(new Blob(parts, { type: r.mimeType })), 'application/octet-stream')).text; if (t) text.value = (text.value.trim() + ' ' + t).trim(); say(t ? 'Stimmt das so? Du kannst es noch ändern.' : 'Ich habe nichts gehört. Versuch es noch einmal.'); }
+        try { const t = (await post(listen, await toPcm(new Blob(parts, { type: r.mimeType })), 'application/octet-stream')).text; if (t) text.value = (text.value.trim() + ' ' + t).trim(); say(t ? 'Stimmt das so? Du kannst es noch ändern.' : NICHTS); }
         catch (e) { say(/erreichbar/.test(e.message) ? 'Der Mac ist gerade nicht erreichbar. Du kannst auch schreiben.' : e.message); }
         busy = false; paint();
       };

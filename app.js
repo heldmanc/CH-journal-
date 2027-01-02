@@ -5,7 +5,8 @@ import * as AI from './ai.js';
 import * as HOMESRV from './home.js';
 import './feedback-client.js';
 import { createGespraech, saetze } from './sprechen.js';
-import { errText, VERSION, issueUrl, extractTodos, sameTodo, isHallucination, isSilent, esc, pad, ymd, pd, addD, today, monday, isoW, mKey, dim, uid, MON, DOW, fD, hm, mmss, curPeriod, shiftP, pLabel, pShort, pEnd, SNAME, SNEXT, icsEsc, ics, fileSafe, WD, MN, NUMW, parseWhen, whenLabel, BYDAY } from './lib.js';
+import { createMitschreiben } from './mitschreiben.js';
+import { errText, VERSION, issueUrl, extractTodos, sameTodo, isHallucination, hatSprache, isSilent, esc, pad, ymd, pd, addD, today, monday, isoW, mKey, dim, uid, MON, DOW, fD, hm, mmss, curPeriod, shiftP, pLabel, pShort, pEnd, SNAME, SNEXT, icsEsc, ics, fileSafe, WD, MN, NUMW, parseWhen, whenLabel, BYDAY } from './lib.js';
 
 const $ = (s, r = document) => r.querySelector(s);
 const enc = new TextEncoder(), dec = new TextDecoder();
@@ -269,18 +270,26 @@ async function startRec(target) {
   if (rec) return stopRec();
   if (recStarting) return;
   recStarting = true; ui.rec = 'starting:' + target; renderSoft();
-  // Keine KI während der Aufnahme laden: Mikrofon + Modell gleichzeitig bringen Handys an die Speichergrenze
+  // Keine KI auf dem Handy während der Aufnahme laden: Mikrofon + Modell gleichzeitig bringen Handys an die Speichergrenze
+  let mit = null, stream = null, text = '';
+  if (HOMESRV.HOME && target === 'entry' && S.set.ai && S.set.autoStt) {   // auf dem Heimserver läuft der Text schon beim Sprechen mit
+    HOMESRV.prepare();
+    mit = createMitschreiben({ hoere: (pcm, signal) => HOMESRV.transcribe(pcm, { signal, ms: 45000 }), onText: t => { text = t; if (rec?.mit === mit) rec.text = t; zeigMit(); }, onWeg: () => { trail('Mitschreiben beendet, Mac nicht erreichbar'); if (rec?.mit === mit) rec.weg = true; zeigMit(); } });
+  }
   try {
-    const stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } });
+    stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } });
+    if (mit && !await mit.an(stream)) { mit = null; trail('Mitschreiben geht nicht, Text kommt nach der Aufnahme'); }
+    if (!KEY || document.hidden) { stream.getTracks().forEach(t => t.stop()); mit?.verwirf(); recStarting = false; ui.rec = null; return KEY && render(); }   // inzwischen gesperrt oder App verlassen
     const mime = ['audio/webm;codecs=opus', 'audio/mp4', 'audio/webm', 'audio/ogg;codecs=opus'].find(m => MediaRecorder.isTypeSupported?.(m)) || '';
     const mr = new MediaRecorder(stream, mime ? { mimeType: mime } : undefined);
     const chunks = [];
     mr.ondataavailable = e => e.data?.size && chunks.push(e.data);
-    rec = { mr, stream, chunks, t0: Date.now(), target, timer: setInterval(tickRec, 500) };
+    rec = { mr, stream, chunks, t0: Date.now(), target, mit, text, timer: setInterval(tickRec, 500) };
     mr.onstop = () => finishRec(rec);
-    mr.start(1000);
+    mr.start(1000); mit?.los();
     recStarting = false; ui.rec = target; render();
   } catch (e) {
+    mit?.verwirf(); stream?.getTracks().forEach(t => t.stop()); if (rec) { clearInterval(rec.timer); rec = null; }
     recStarting = false; ui.rec = null; render();
     toast(e?.name === 'NotAllowedError' ? 'Bitte erlaube den Zugriff aufs Mikrofon (Schloss-Symbol neben der Adresse).' : 'Mikrofon nicht verfügbar: ' + (e.message || e.name));
   }
@@ -294,20 +303,23 @@ function micTap(target) {
   tapT = setTimeout(() => { tapT = 0; stopRec(); }, 380);
 }
 function tickRec() { const el = $('#rect'); if (el && rec) el.textContent = 'Aufnahme läuft · ' + mmss((Date.now() - rec.t0) / 1000); }
+/** Was vom Gesagten schon erkannt ist. Nur im Speicher, bis der Eintrag ausgewertet ist */
+const mitText = () => [rec?.text, rec?.weg && 'Der Mac ist gerade nicht erreichbar. Sprich ruhig weiter, die Aufnahme läuft.'].filter(Boolean).join('\n');
+function zeigMit() { const el = $('#mit'); if (el) { el.textContent = mitText(); el.scrollTop = el.scrollHeight; } }
 function stopRec() { if (rec && rec.mr.state !== 'inactive') rec.mr.stop(); }
 async function finishRec(r) {
-  clearInterval(r.timer); r.stream.getTracks().forEach(t => t.stop());
+  clearInterval(r.timer); r.mit?.halt(); r.stream.getTracks().forEach(t => t.stop());
   const blob = new Blob(r.chunks, { type: r.mr.mimeType || 'audio/webm' });
   const dur = (Date.now() - r.t0) / 1000;
   rec = null; ui.rec = null;
-  if (!KEY) return;
-  if (!blob.size) { render(); return toast('Es kam kein Ton an. Prüfe, ob das Mikrofon erlaubt ist.'); }
+  if (!KEY) return r.mit?.verwirf();
+  if (!blob.size) { r.mit?.verwirf(); render(); return toast('Es kam kein Ton an. Prüfe, ob das Mikrofon erlaubt ist.'); }
   if (r.target === 'entry') {
     const e = { id: uid(), date: ymd(addD(today(), ui.d)), ts: Date.now(), audio: true, dur };
     await storeAudio(e.id, blob);
     mut(() => S.entries.push(e));
-    if (S.set.ai && S.set.autoStt) runSTT(e.id, blob, { dialog: r.dialog });
-    else if (r.dialog) toast('Für den Dialog die lokale KI in den Einstellungen einschalten.');
+    if (S.set.ai && S.set.autoStt) runSTT(e.id, blob, { dialog: r.dialog, mit: r.mit, text: r.text });
+    else { r.mit?.verwirf(); if (r.dialog) toast('Für den Dialog die lokale KI in den Einstellungen einschalten.'); }
   } else {
     render();
     if (!S.set.ai) return toast('Für Sprache im Dialog bitte zuerst die lokale KI einrichten.');
@@ -369,25 +381,37 @@ try {
 const entryById = id => S?.entries.find(x => x.id === id);
 // Nichts zu hören ist kein Programmfehler: anzeigen, aber nicht melden
 const heard = msg => Object.assign(new Error(msg), { heard: true });
+const mitLaeuft = new Set();   // letzte Stücke, die noch unterwegs sind: lock() bricht sie ab
 async function runSTT(id, blob, opts = {}) {
-  if (!entryById(id)) return;
+  if (!entryById(id)) return opts.mit?.verwirf();
+  if (opts.text) ui.live[id] = opts.text;
   pipe(id, { stt: 'run', todo: '', ai: '' }); ui.busy[id] = 'Erkenne Text …'; renderSoft();
   let t = '';
+  // Inzwischen gesperrt: Die Aufnahme liegt verschlüsselt da, nach dem Entsperren geht es weiter. Kein Text bleibt im Speicher
+  const gesperrt = () => { mark('bujo.sttTry', null); mark('bujo.procTry', null); delete ui.live[id]; delete ui.busy[id]; };
   mark('bujo.procTry', id);
   try {
-    blob = blob || await loadAudio(id);
-    if (!blob) throw new Error('Die Aufnahme ist nicht mehr da.');
-    const pcm = await AI.toPCM(blob);
-    if (isSilent(pcm)) throw heard('Es kam kaum Ton an. Ist das Mikrofon frei?');
-    if (!HOMESRV.HOME) mark('bujo.sttTry', S.set.stt);
-    await AI.loadSTT(S.set.stt);
-    t = (await AI.transcribe(pcm) || '').trim();
+    // Beim Sprechen mitgeschrieben: Es fehlt nur noch das letzte Stück. Sonst wird die ganze Aufnahme erkannt
+    if (opts.mit) { mitLaeuft.add(opts.mit); t = await opts.mit.fertig().catch(e => { if (e.offline) throw e; trail('Mitschreiben: ' + errText(e)); return ''; }).finally(() => mitLaeuft.delete(opts.mit)); }
+    if (!KEY) return gesperrt();
+    const mitgeschrieben = hatSprache(t);
+    if (!mitgeschrieben) {
+      blob = blob || await loadAudio(id);
+      if (!blob) throw new Error('Die Aufnahme ist nicht mehr da.');
+      const pcm = await AI.toPCM(blob);
+      if (isSilent(pcm)) throw heard('Es kam kaum Ton an. Ist das Mikrofon frei?');
+      if (!HOMESRV.HOME) mark('bujo.sttTry', S.set.stt);
+      await AI.loadSTT(S.set.stt);
+      t = (await AI.transcribe(pcm) || '').trim();
+    } else ui.live[id] = t;
     mark('bujo.sttTry', null);
     AI.unloadSTT(); // Speicher frei machen, bevor das Sprachmodell lädt
-    if (isHallucination(t)) throw heard('Keine Sprache erkannt. Sprich etwas näher am Handy.');
+    if (!KEY) return gesperrt();
+    if (!mitgeschrieben && isHallucination(t)) throw heard('Keine Sprache erkannt. Sprich etwas näher am Handy.');
   } catch (err) {
+    if (!KEY) return gesperrt();
     mark('bujo.sttTry', null); mark('bujo.procTry', null);
-    delete ui.busy[id];
+    delete ui.busy[id]; delete ui.live[id];
     if (err.offline) return waitForMac(id, err);
     if (err.heard) trail(err.message); else logErr('Spracherkennung', err);
     pipe(id, { stt: 'err' });
@@ -396,7 +420,7 @@ async function runSTT(id, blob, opts = {}) {
   }
   delete ui.busy[id]; trail('Spracherkennung: fertig');
   quiet(() => { const c = entryById(id); if (c) c.tmp = t; }); pipe(id, { stt: 'ok' });
-  await processText(id, opts);
+  try { await processText(id, opts); } finally { delete ui.live[id]; }
 }
 // Mac nicht erreichbar: Aufnahme bzw. verschlüsselter Zwischentext bleibt liegen, retryMac macht später weiter
 function waitForMac(id, err) {
@@ -598,7 +622,7 @@ function render() {
   for (const id of opened) { const d = document.getElementById(id); if (d) d.open = true; }
   for (const [id, val] of keep) { const el = document.getElementById(id); if (el && el.value !== val) el.value = val; }
   if (f) { const el = document.getElementById(f); if (el) { el.focus({ preventScroll: true }); try { if (sel != null) el.setSelectionRange(sel, sel); } catch {} } }
-  window.scrollTo(0, y);
+  window.scrollTo(0, y); zeigMit();
 }
 const renderSoft = render;
 
@@ -626,6 +650,7 @@ function vHeute() {
     <p class="date">${fD(today(), { weekday: 'long', day: 'numeric', month: 'long' })}</p>
     ${canRec ? `<button class="mic ${recOn ? 'on' : ''}" data-a="rec" aria-label="${recOn ? 'Aufnahme beenden' : 'Sprachnotiz aufnehmen'}">${recOn ? ICON.stop : ICON.mic}</button>
     <p class="rect" id="rect">${recOn ? 'Aufnahme läuft …' : starting ? 'Mikrofon startet …' : 'Tippen und erzählen'}</p>
+    ${recOn && rec?.mit ? `<p class="mit" id="mit">${esc(mitText())}</p>` : ''}
     <p class="hint">${recOn ? 'Tippen: fertig · Doppeltippen: fertig + Rückfragen' : ''}</p>` : '<p class="hint">Sprachaufnahme geht in diesem Browser nicht. Nutze die Diktiertaste deiner Tastatur.</p>'}
     <details class="wr" id="d-wr" ${S.draft || !canRec ? 'open' : ''}><summary>oder schreiben</summary>
       <form data-f="entry" class="write"><textarea id="draft" aria-label="Eintrag schreiben" placeholder="Was beschäftigt dich?">${esc(S.draft)}</textarea>
@@ -683,7 +708,7 @@ function entryMini(e) {
     ${pipeLine(e)}
     ${e.err ? `<p class="note ${/noch nicht ausgewertet|App geschlossen wurde|folgt automatisch/.test(e.err) ? '' : 'err'}">${esc(e.err)} ${e.audio ? `<button class="ghost" data-a="stt" data-id="${e.id}" ${busy ? 'disabled' : ''}>${/noch nicht ausgewertet/.test(e.err) ? 'Jetzt auswerten' : 'Nochmal versuchen'}</button>` : ''}<button class="ghost" data-a="dict" data-id="${e.id}">Per Tastatur diktieren</button></p>` : ''}
     ${ui.dict === e.id ? `<form data-f="dict" data-id="${e.id}" class="write"><label for="dict-txt">Tippe auf das Mikrofon deiner Tastatur und sprich. Daraus entstehen die Aufgaben, der Text wird danach gelöscht.</label><textarea id="dict-txt" rows="4"></textarea><div class="row"><button class="btn">Auswerten</button><button type="button" class="ghost" data-a="dictx">Abbrechen</button></div></form>` : ''}
-    ${busy === 'Fasse zusammen …' ? `<p class="txt muted" id="live-${e.id}">${esc(ui.live[e.id] || '')}</p>` : ''}
+    ${busy === 'Fasse zusammen …' || (busy && ui.live[e.id]) ? `<p class="txt muted" id="live-${e.id}">${esc(ui.live[e.id] || '')}</p>` : ''}
     ${full && mine.length ? `<p class="lbl">Aufgaben</p><ul class="pts">${mine.map(t => `<li>${t.done ? '<s>' + esc(t.text) + '</s>' : esc(t.text)}</li>`).join('')}</ul>` : ''}
     ${e.points?.length ? `<details id="pt-${e.id}" ${full ? 'open' : ''}><summary>Zusammenfassung</summary><ul class="pts">${e.points.map(x => `<li>${esc(x)}</li>`).join('')}</ul></details>` : ''}
     ${e.text ? `<details id="ft-${e.id}"><summary>Alter gespeicherter Text</summary><p class="txt">${esc(e.text)}</p></details>` : ''}
@@ -989,7 +1014,7 @@ async function enter() {
     else { S.set.autoSum = false; save(); toast('Dein Handy schafft das Sprachmodell nicht. Die Spracherkennung läuft weiter.'); }
   }
   if (safeMode) toast('Die App ist mehrmals neu gestartet. Die KI startet erst, wenn du sie brauchst.');
-  if (location.hostname === 'localhost') window.__t = { get S() { return S; }, render, mut, undo, ai: AI, retryMac, logErr };
+  if (location.hostname === 'localhost') window.__t = { get S() { return S; }, ui, render, mut, undo, ai: AI, retryMac, logErr };
 }
 async function doBio() {
   lockBusy = true; lockErr = ''; renderLock();
@@ -999,9 +1024,9 @@ async function doBio() {
 function lock() {
   sprichStop();
   feedback?.show(false);
-  stopRec(); if (player) { player.a.pause(); player = null; }
+  stopRec(); mitLaeuft.forEach(m => m.verwirf()); if (player) { player.a.pause(); player = null; }
   try { speechSynthesis.cancel(); } catch {}
-  KEY = null; S = null; undo.length = 0; ui.talk = ui.edit = null; ui.busy = {}; ui.tab = 'heute'; ui.d = 0;
+  KEY = null; S = null; undo.length = 0; ui.talk = ui.edit = null; ui.busy = {}; ui.live = {}; ui.tab = 'heute'; ui.d = 0;
   idb.get('kv', 'bio').then(b => {
     if (!b || b.mode !== 'gate') keepSession(false);
     lockMode = b ? 'bio' : 'unlock'; renderLock();
